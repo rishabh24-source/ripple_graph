@@ -11,6 +11,7 @@ import {
   Folder,
   FolderOpen,
   GitCompare,
+  GitMerge,
   Loader2,
   RefreshCw,
   Search,
@@ -269,6 +270,20 @@ function ProjectExplorer() {
           >
             <GitCompare size={14} />
             Analyze Diff
+          </button>
+
+          <button
+            className="analyze-diff-btn"
+            onClick={() => navigate(`/projects/${projectId}/graph`)}
+            disabled={!graphBuilt}
+            title={
+              !graphBuilt
+                ? "Index & build the graph first to view it"
+                : "View the dependency graph"
+            }
+          >
+            <GitMerge size={14} />
+            View Graph
           </button>
 
           <span className={`index-badge ${indexStatus}`}>

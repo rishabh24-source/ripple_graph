@@ -252,6 +252,45 @@ export async function buildGraph(id: string) {
   return handleResponse(response);
 }
 
+// ─── Graph Visualization Types ──────────────────────────────────────────────
+
+export interface GraphNode {
+  id: string;
+  node_type: "file" | "module" | "symbol";
+  label: string;
+  file?: string;
+  module?: string;
+  // symbol-specific
+  symbol_id?: string;
+  name?: string;
+  qualified_name?: string;
+  symbol_type?: string;
+  line_start?: number;
+  line_end?: number;
+  parameters?: string | null;
+  return_annotation?: string | null;
+  docstring?: string | null;
+  decorators?: string[];
+  bases?: string[];
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  relation: "CALLS" | "IMPORTS" | "CONTAINS_SYMBOL" | "CONTAINS_FILE";
+}
+
+export interface GraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  summary: { nodes: number; edges: number };
+}
+
+export async function getGraphData(id: string): Promise<GraphData> {
+  const response = await fetch(`${API_BASE}/projects/${id}/graph`);
+  return handleResponse(response);
+}
+
 export async function analyzeSymbolImpact(
   id: string,
   symbolId: string,
