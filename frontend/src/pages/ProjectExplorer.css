@@ -418,3 +418,8 @@
   cursor: pointer;
 }
 .analyze-diff-btn:hover { background: #162840; }
+.analyze-diff-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  pointer-events: auto;
+}

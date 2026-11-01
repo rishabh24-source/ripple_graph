@@ -126,7 +126,19 @@ export default function ChangeAnalysis() {
       const data = await analyzeDiff(projectId, diff, maxDepth);
       setResult(data);
     } catch (err: any) {
-      setError(err.message ?? "Analysis failed");
+      const raw: string = err.message ?? "Analysis failed";
+      // Provide a friendly hint when the dependency graph hasn't been built yet
+      if (
+        raw.toLowerCase().includes("not found") ||
+        raw.toLowerCase().includes("graph") ||
+        raw.toLowerCase().includes("no such file")
+      ) {
+        setError(
+          "Dependency graph not found. Go back to the Project Explorer and click \"Index & Build Graph\" first."
+        );
+      } else {
+        setError(raw);
+      }
     } finally {
       setLoading(false);
     }

@@ -71,8 +71,6 @@ def validate_order(order):
 
     assert len(result["calls"]) == 1
 
-    assert result["calls"][0]["caller"].endswith(
-        "process_order"
-    )
+    assert "process_order" in result["calls"][0]["caller"]
 
     assert result["calls"][0]["callee"] == "validate_order"

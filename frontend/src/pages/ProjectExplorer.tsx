@@ -25,6 +25,7 @@ import {
   getProjectSymbols,
   indexProject,
   getIndexStatus,
+  buildGraph,
   type Project,
   type ProjectFile,
   type Symbol,
@@ -47,6 +48,9 @@ function ProjectExplorer() {
 
   const [indexStatus, setIndexStatus] = useState("pending");
   const [indexSummary, setIndexSummary] = useState<any>(null);
+
+  const [graphBuilt, setGraphBuilt] = useState(false);
+  const [indexStep, setIndexStep] = useState(""); // "indexing" | "building" | ""
 
   const [loading, setLoading] = useState(true);
   const [indexing, setIndexing] = useState(false);
@@ -76,6 +80,16 @@ function ProjectExplorer() {
 
       setIndexStatus(statusData.indexing_status);
       setIndexSummary(statusData.summary);
+
+      // Check whether a dependency graph has already been built
+      try {
+        const graphResp = await fetch(
+          `http://localhost:8000/api/v1/projects/${projectId}/graph`
+        );
+        if (graphResp.ok) setGraphBuilt(true);
+      } catch {
+        // no graph yet — that's fine
+      }
 
       if (fileData.files.length > 0) {
         await selectFile(fileData.files[0].path);
@@ -136,6 +150,7 @@ function ProjectExplorer() {
     if (!projectId) return;
 
     setIndexing(true);
+    setIndexStep("indexing");
     setError("");
 
     try {
@@ -144,6 +159,11 @@ function ProjectExplorer() {
 
       setIndexStatus(result.status);
       setIndexSummary(result.summary);
+
+      // Auto-build dependency graph right after indexing
+      setIndexStep("building");
+      await buildGraph(projectId);
+      setGraphBuilt(true);
 
       if (selectedFile) {
         const symbolData = await getProjectSymbols(
@@ -164,6 +184,7 @@ function ProjectExplorer() {
 
     } finally {
       setIndexing(false);
+      setIndexStep("");
     }
   }
 
@@ -239,6 +260,12 @@ function ProjectExplorer() {
           <button
             className="analyze-diff-btn"
             onClick={() => navigate(`/projects/${projectId}/analyze`)}
+            disabled={!graphBuilt}
+            title={
+              !graphBuilt
+                ? "Index & build the graph first before analyzing a diff"
+                : "Analyze a Git diff for change impact"
+            }
           >
             <GitCompare size={14} />
             Analyze Diff
@@ -246,6 +273,10 @@ function ProjectExplorer() {
 
           <span className={`index-badge ${indexStatus}`}>
             {indexStatus}
+          </span>
+
+          <span className={`index-badge ${graphBuilt ? "completed" : "pending"}`}>
+            {graphBuilt ? "graph ✓" : "no graph"}
           </span>
 
           <button
@@ -259,7 +290,11 @@ function ProjectExplorer() {
               <Sparkles size={15} />
             )}
 
-            {indexing ? "Indexing..." : "Index Repository"}
+            {indexing
+              ? indexStep === "building"
+                ? "Building graph…"
+                : "Indexing…"
+              : "Index & Build Graph"}
           </button>
 
         </div>
