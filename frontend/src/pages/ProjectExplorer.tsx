@@ -10,6 +10,7 @@ import {
   FileCode2,
   Folder,
   FolderOpen,
+  GitCompare,
   Loader2,
   RefreshCw,
   Search,
@@ -234,6 +235,14 @@ function ProjectExplorer() {
         </div>
 
         <div className="explorer-top-actions">
+
+          <button
+            className="analyze-diff-btn"
+            onClick={() => navigate(`/projects/${projectId}/analyze`)}
+          >
+            <GitCompare size={14} />
+            Analyze Diff
+          </button>
 
           <span className={`index-badge ${indexStatus}`}>
             {indexStatus}

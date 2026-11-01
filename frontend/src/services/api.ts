@@ -159,3 +159,107 @@ export async function getFileContent(
 
     return handleResponse(response);
 }
+export interface ImpactEntry {
+  node_id: string;
+  node_type: string;
+  name: string;
+  qualified_name: string;
+  symbol_id: string;
+  file: string;
+  line_start: number;
+  line_end: number;
+  hop_distance: number;
+  impact_type: "direct" | "transitive";
+  evidence: Array<{ file: string; line: number; expression: string }>;
+  affected_by: string[];
+}
+
+export interface ChangedSymbol {
+  symbol_id: string;
+  name: string;
+  qualified_name: string;
+  type: string;
+  file: string;
+  start_line: number;
+  end_line: number;
+  changed_lines: number[];
+  change_types: string[];
+}
+
+export interface DiffAnalysisResult {
+  project_id: string;
+  status: string;
+  change_summary: {
+    files_changed: number;
+    added_lines: number;
+    deleted_lines: number;
+    changed_symbols: number;
+    unmapped_changes: number;
+  };
+  changed_files: string[];
+  changed_symbols: ChangedSymbol[];
+  impact_summary: {
+    max_depth: number;
+    affected_entities: number;
+    direct_dependencies: number;
+    transitive_dependencies: number;
+    affected_files: number;
+  };
+  affected_files: string[];
+  impacts: ImpactEntry[];
+  unmapped_changes: Array<{ file: string; line: number; change_type: string; reason: string }>;
+}
+
+export interface SymbolImpactResult {
+  project_id: string;
+  status: string;
+  changed_symbol: {
+    symbol_id: string;
+    name: string;
+    qualified_name: string;
+    file: string;
+    line_start: number;
+    line_end: number;
+  };
+  analysis: {
+    max_depth: number;
+    affected_entities: number;
+    direct_dependencies: number;
+    transitive_dependencies: number;
+    affected_files: number;
+  };
+  affected_files: string[];
+  impacts: ImpactEntry[];
+}
+
+export async function analyzeDiff(
+  id: string,
+  diff: string,
+  maxDepth: number = 3
+): Promise<DiffAnalysisResult> {
+  const response = await fetch(`${API_BASE}/projects/${id}/analyze-diff`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ diff, max_depth: maxDepth }),
+  });
+  return handleResponse(response);
+}
+
+export async function buildGraph(id: string) {
+  const response = await fetch(`${API_BASE}/projects/${id}/graph`, {
+    method: "POST",
+  });
+  return handleResponse(response);
+}
+
+export async function analyzeSymbolImpact(
+  id: string,
+  symbolId: string,
+  maxDepth: number = 3
+): Promise<SymbolImpactResult> {
+  const params = new URLSearchParams({ symbol_id: symbolId, max_depth: String(maxDepth) });
+  const response = await fetch(
+    `${API_BASE}/projects/${id}/impact-neighborhood?${params.toString()}`
+  );
+  return handleResponse(response);
+}

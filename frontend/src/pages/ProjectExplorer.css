@@ -404,3 +404,17 @@
     display: none;
   }
 }
+.analyze-diff-btn {
+  border: 1px solid #2a4a7e;
+  background: #0f1e35;
+  color: #78aaff;
+  border-radius: 7px;
+  padding: 8px 13px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.analyze-diff-btn:hover { background: #162840; }
