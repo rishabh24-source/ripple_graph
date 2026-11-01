@@ -23,29 +23,46 @@ import "@xyflow/react/dist/style.css";
 
 import {
   ArrowLeft,
-  ChevronDown,
+  ArrowRight,
+  ChevronRight,
+  Code2,
+  Compass,
   FileCode2,
-  Info,
+  Filter,
+  Focus,
+  Layers,
   Loader2,
   Maximize2,
-  Package2,
+  Network,
+  Package,
   Search,
-  Sparkles,
+  SlidersHorizontal,
   X,
+  Zap,
 } from "lucide-react";
 
-import { getGraphData, type GraphEdge, type GraphNode } from "../services/api";
+import {
+  getGraphData,
+  getProject,
+  type GraphEdge,
+  type GraphNode,
+  type Project,
+} from "../services/api";
 import "./DependencyGraph.css";
 
-// ─── colour maps ──────────────────────────────────────────────────────────────
+// ─── Theme & Color Config ───────────────────────────────────────────────────
+
 const SYM_COLOR: Record<string, string> = {
-  function:        "#3978ed",
-  async_function:  "#5b9cf6",
-  method:          "#7c6af7",
-  async_method:    "#9d8df5",
-  class:           "#f59e42",
-  nested_function: "#38bdf8",
+  function:        "#3b82f6", // Blue
+  async_function:  "#06b6d4", // Cyan
+  method:          "#8b5cf6", // Purple
+  async_method:    "#a855f7", // Light purple
+  class:           "#f59e0b", // Amber
+  nested_function: "#38bdf8", // Sky
+  module:          "#10b981", // Emerald
+  file:            "#64748b", // Slate
 };
+
 const SYM_BADGE: Record<string, string> = {
   function:        "fn",
   async_function:  "async fn",
@@ -53,598 +70,1297 @@ const SYM_BADGE: Record<string, string> = {
   async_method:    "async method",
   class:           "class",
   nested_function: "nested",
+  module:          "module",
+  file:            "file",
 };
-const FILE_PALETTE = [
-  "#1e3a5f","#1e3f3f","#3d2b1f","#2b1f3d","#1f3d2b",
-  "#3d1f2b","#2b3d1f","#1f2b3d","#3d3d1f","#1f3d3d",
-];
 
-// ─── RF types ─────────────────────────────────────────────────────────────────
 type D = Record<string, unknown>;
 type RFNode = Node<D>;
 type RFEdge = Edge;
 
-// ─── dagre layout helper ─────────────────────────────────────────────────────
-function dagreLayout(
+type GraphViewMode = "architecture" | "callgraph" | "fileDetail" | "neighborhood";
+type DirectionMode = "LR" | "TB";
+
+// ─── Dagre Layout Engine ────────────────────────────────────────────────────
+
+function runDagreLayout(
   nodes: RFNode[],
   edges: RFEdge[],
-  opts: { rankdir?: "LR" | "TB"; nodeW?: number; nodeH?: number } = {}
+  opts: { direction?: DirectionMode; nodeW?: number; nodeH?: number; rankSep?: number; nodeSep?: number } = {}
 ): RFNode[] {
-  const { rankdir = "LR", nodeW = 220, nodeH = 60 } = opts;
+  const { direction = "LR", nodeW = 240, nodeH = 70, rankSep = 70, nodeSep = 35 } = opts;
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir, ranksep: 80, nodesep: 40, edgesep: 20 });
-  nodes.forEach(n => g.setNode(n.id, { width: nodeW, height: n.style?.height as number || nodeH }));
-  edges.forEach(e => g.setEdge(e.source, e.target));
+  g.setGraph({ rankdir: direction, ranksep: rankSep, nodesep: nodeSep, edgesep: 15 });
+
+  nodes.forEach((n) => {
+    const w = (n.style?.width as number) || nodeW;
+    const h = (n.style?.height as number) || nodeH;
+    g.setNode(n.id, { width: w, height: h });
+  });
+
+  edges.forEach((e) => {
+    g.setEdge(e.source, e.target);
+  });
+
   dagre.layout(g);
-  return nodes.map(n => {
+
+  return nodes.map((n) => {
     const pos = g.node(n.id);
-    return { ...n, position: { x: pos.x - nodeW / 2, y: pos.y - (n.style?.height as number || nodeH) / 2 } };
+    const w = (n.style?.width as number) || nodeW;
+    const h = (n.style?.height as number) || nodeH;
+    return {
+      ...n,
+      position: {
+        x: pos ? pos.x - w / 2 : 0,
+        y: pos ? pos.y - h / 2 : 0,
+      },
+    };
   });
 }
 
-// ─── NODE RENDERERS ───────────────────────────────────────────────────────────
+// ─── Custom Node Components ─────────────────────────────────────────────────
 
-/** FILE node — shown in the file-overview graph */
-function FileNodeComp({ data, selected }: { data: D; selected?: boolean }) {
-  const gn = data as unknown as GraphNode;
-  const palette = FILE_PALETTE[(data._colorIdx as number) % FILE_PALETTE.length];
+function ArchitectureFileNode({ data, selected }: { data: D; selected?: boolean }) {
+  const dir = (data._direction as DirectionMode) || "LR";
+  const targetPos = dir === "LR" ? Position.Left : Position.Top;
+  const sourcePos = dir === "LR" ? Position.Right : Position.Bottom;
+
+  const fileName = (data.label as string).split("/").pop() || (data.label as string);
   const symCount = (data._symCount as number) || 0;
-  const callIn   = (data._callIn  as number) || 0;
-  const callOut  = (data._callOut as number) || 0;
+  const callIn = (data._callIn as number) || 0;
+  const callOut = (data._callOut as number) || 0;
+  const isDimmed = Boolean(data._isDimmed);
+  const isHighlighted = Boolean(data._isHighlighted);
+
   return (
     <div
-      className={`gn-file-node${selected ? " gn-sel" : ""}`}
-      style={{ borderColor: palette, background: palette + "33" }}
+      className={`gn-card gn-file-card ${selected ? "is-selected" : ""} ${
+        isHighlighted ? "is-highlighted" : ""
+      } ${isDimmed ? "is-dimmed" : ""}`}
     >
-      <Handle type="target" position={Position.Left}  className="gn-handle" />
-      <div className="gn-fn-icon"><FileCode2 size={14} /></div>
-      <div className="gn-fn-body">
-        <span className="gn-fn-name">{(gn.label as string).split("/").pop()}</span>
-        <span className="gn-fn-path">{gn.label}</span>
-        <div className="gn-fn-stats">
-          <span>{symCount} symbols</span>
-          <span className="gn-fn-dot" />
-          <span>{callIn}↓ {callOut}↑ calls</span>
+      <Handle type="target" position={targetPos} className="gn-handle" />
+      <div className="gn-card-top">
+        <div className="gn-card-icon file-icon">
+          <FileCode2 size={15} />
+        </div>
+        <div className="gn-card-title-group">
+          <span className="gn-card-primary-title" title={data.label as string}>
+            {fileName}
+          </span>
+          <span className="gn-card-sub-title" title={data.label as string}>
+            {data.label as string}
+          </span>
         </div>
       </div>
-      <Handle type="source" position={Position.Right} className="gn-handle" />
+
+      <div className="gn-card-meta-row">
+        <span className="gn-pill gn-pill-syms">
+          <Code2 size={11} />
+          {symCount} symbols
+        </span>
+        <div className="gn-call-stats">
+          <span className="stat-in" title="Incoming calls">
+            ↓{callIn}
+          </span>
+          <span className="stat-out" title="Outgoing calls">
+            ↑{callOut}
+          </span>
+        </div>
+      </div>
+
+      <div className="gn-card-footer">
+        <span className="gn-action-hint">Click to inspect / drill in</span>
+        <ChevronRight size={12} className="gn-hint-icon" />
+      </div>
+
+      <Handle type="source" position={sourcePos} className="gn-handle" />
     </div>
   );
 }
 
-/** SYMBOL node — shown in the detail (single-file) graph */
-function SymbolNodeComp({ data, selected }: { data: D; selected?: boolean }) {
+function SymbolNode({ data, selected }: { data: D; selected?: boolean }) {
+  const dir = (data._direction as DirectionMode) || "LR";
+  const targetPos = dir === "LR" ? Position.Left : Position.Top;
+  const sourcePos = dir === "LR" ? Position.Right : Position.Bottom;
+
   const gn = data as unknown as GraphNode;
-  const color = SYM_COLOR[gn.symbol_type ?? ""] ?? "#3978ed";
-  const badge = SYM_BADGE[gn.symbol_type ?? ""] ?? (gn.symbol_type ?? "fn");
+  const symType = gn.symbol_type || "function";
+  const color = SYM_COLOR[symType] || "#3b82f6";
+  const badge = SYM_BADGE[symType] || symType;
+  const callIn = (data._callIn as number) || 0;
+  const callOut = (data._callOut as number) || 0;
+  const isDimmed = Boolean(data._isDimmed);
+  const isHighlighted = Boolean(data._isHighlighted);
+
   return (
-    <div className={`gn-sym-node${selected ? " gn-sel" : ""}`} style={{ borderColor: color }}>
-      <Handle type="target" position={Position.Left}  className="gn-handle" />
-      <span className="gn-sym-badge" style={{ background: color }}>{badge}</span>
-      <div className="gn-sym-body">
-        <span className="gn-sym-name">{gn.name ?? gn.label}</span>
-        {gn.parameters && <span className="gn-sym-params">({gn.parameters as string})</span>}
+    <div
+      className={`gn-card gn-sym-card ${selected ? "is-selected" : ""} ${
+        isHighlighted ? "is-highlighted" : ""
+      } ${isDimmed ? "is-dimmed" : ""}`}
+      style={{ borderLeftColor: color }}
+    >
+      <Handle type="target" position={targetPos} className="gn-handle" />
+      <div className="gn-sym-card-header">
+        <span className="gn-sym-tag" style={{ backgroundColor: `${color}20`, color, borderColor: `${color}40` }}>
+          {badge}
+        </span>
+        <span className="gn-sym-title" title={gn.name || gn.label}>
+          {gn.name || gn.label}
+        </span>
       </div>
-      <Handle type="source" position={Position.Right} className="gn-handle" />
+
+      {gn.file && (
+        <span className="gn-sym-file-tag" title={gn.file}>
+          <FileCode2 size={10} />
+          {gn.file.split("/").pop()}
+        </span>
+      )}
+
+      {gn.parameters && (
+        <span className="gn-sym-params-preview" title={gn.parameters}>
+          ({gn.parameters})
+        </span>
+      )}
+
+      {(callIn > 0 || callOut > 0) && (
+        <div className="gn-sym-degrees">
+          {callIn > 0 && <span className="degree-in">↓{callIn} callers</span>}
+          {callOut > 0 && <span className="degree-out">↑{callOut} callees</span>}
+        </div>
+      )}
+
+      <Handle type="source" position={sourcePos} className="gn-handle" />
     </div>
   );
 }
 
-/** GHOST node — a symbol from another file referenced by CALLS */
-function GhostNodeComp({ data, selected }: { data: D; selected?: boolean }) {
+function GhostSymbolNode({ data, selected }: { data: D; selected?: boolean }) {
+  const dir = (data._direction as DirectionMode) || "LR";
+  const targetPos = dir === "LR" ? Position.Left : Position.Top;
+  const sourcePos = dir === "LR" ? Position.Right : Position.Bottom;
+
   const gn = data as unknown as GraphNode;
+  const isDimmed = Boolean(data._isDimmed);
+  const isHighlighted = Boolean(data._isHighlighted);
+
   return (
-    <div className={`gn-ghost-node${selected ? " gn-sel" : ""}`}>
-      <Handle type="target" position={Position.Left}  className="gn-handle" />
-      <FileCode2 size={11} className="gn-ghost-icon" />
-      <div className="gn-ghost-body">
-        <span className="gn-ghost-name">{gn.name ?? gn.label}</span>
-        <span className="gn-ghost-file">{(gn.file as string ?? "").split("/").pop()}</span>
+    <div
+      className={`gn-card gn-ghost-card ${selected ? "is-selected" : ""} ${
+        isHighlighted ? "is-highlighted" : ""
+      } ${isDimmed ? "is-dimmed" : ""}`}
+    >
+      <Handle type="target" position={targetPos} className="gn-handle" />
+      <div className="gn-ghost-header">
+        <span className="gn-ghost-badge">external</span>
+        <span className="gn-ghost-title" title={gn.name || gn.label}>
+          {gn.name || gn.label}
+        </span>
       </div>
-      <Handle type="source" position={Position.Right} className="gn-handle" />
+      <span className="gn-ghost-file" title={gn.file}>
+        {gn.file ? gn.file.split("/").pop() : "external"}
+      </span>
+      <Handle type="source" position={sourcePos} className="gn-handle" />
     </div>
   );
 }
 
 const nodeTypes: NodeTypes = {
-  fileNode:   FileNodeComp   as NodeTypes[string],
-  symbolNode: SymbolNodeComp as NodeTypes[string],
-  ghostNode:  GhostNodeComp  as NodeTypes[string],
+  architectureFileNode: ArchitectureFileNode as NodeTypes[string],
+  symbolNode: SymbolNode as NodeTypes[string],
+  ghostNode: GhostSymbolNode as NodeTypes[string],
 };
 
-// ─── VIEW 1: file overview ─────────────────────────────────────────────────────
-function buildFileGraph(
-  rawNodes: GraphNode[],
-  rawEdges: GraphEdge[]
-): { nodes: RFNode[]; edges: RFEdge[] } {
-  const fileNodes = rawNodes.filter(n => n.node_type === "file");
-  const symNodes  = rawNodes.filter(n => n.node_type === "symbol");
+// ─── Detail & Inspector Panel ───────────────────────────────────────────────
 
-  // symbol→file map
-  const symFile: Record<string, string> = {};
-  rawEdges.forEach(e => { if (e.relation === "CONTAINS_SYMBOL") symFile[e.target] = e.source; });
-
-  // per-file symbol counts
-  const symCount: Record<string, number> = {};
-  symNodes.forEach(s => {
-    const fid = symFile[s.id];
-    if (fid) symCount[fid] = (symCount[fid] ?? 0) + 1;
-  });
-
-  // cross-file call counts (in / out per file)
-  const callIn:  Record<string, number> = {};
-  const callOut: Record<string, number> = {};
-  rawEdges.forEach(e => {
-    if (e.relation !== "CALLS") return;
-    const sf = symFile[e.source];
-    const tf = symFile[e.target];
-    if (sf && tf && sf !== tf) {
-      callOut[sf] = (callOut[sf] ?? 0) + 1;
-      callIn[tf]  = (callIn[tf]  ?? 0) + 1;
-    }
-  });
-
-  const rfNodes: RFNode[] = fileNodes.map((fn, i) => ({
-    id:       fn.id,
-    type:     "fileNode",
-    position: { x: 0, y: 0 },
-    data:     {
-      ...(fn as unknown as D),
-      _colorIdx: i,
-      _symCount: symCount[fn.id] ?? 0,
-      _callIn:   callIn[fn.id]   ?? 0,
-      _callOut:  callOut[fn.id]  ?? 0,
-    },
-    style: { width: 260, height: 80 },
-  }));
-
-  // deduplicate cross-file CALLS into single file→file edges
-  const fileEdgeSet = new Set<string>();
-  const rfEdges: RFEdge[] = [];
-  rawEdges.forEach((e, i) => {
-    if (e.relation !== "CALLS" && e.relation !== "IMPORTS") return;
-    const sf = e.relation === "CALLS" ? symFile[e.source] : `file:${e.source.replace("file:", "")}`;
-    const tf = e.relation === "CALLS" ? symFile[e.target] : `file:${e.target.replace("file:", "")}`;
-    if (!sf || !tf || sf === tf) return;
-    const key = `${sf}→${tf}`;
-    if (fileEdgeSet.has(key)) return;
-    fileEdgeSet.add(key);
-    rfEdges.push({
-      id:        `fe-${i}`,
-      source:    sf,
-      target:    tf,
-      type:      "smoothstep",
-      animated:  e.relation === "CALLS",
-      style: { stroke: e.relation === "CALLS" ? "#3978ed" : "#f59e42", strokeWidth: 1.5 },
-      markerEnd: { type: MarkerType.ArrowClosed, color: e.relation === "CALLS" ? "#3978ed" : "#f59e42", width: 12, height: 12 },
-    });
-  });
-
-  return { nodes: dagreLayout(rfNodes, rfEdges, { rankdir: "LR", nodeW: 260, nodeH: 80 }), edges: rfEdges };
-}
-
-// ─── VIEW 2: single-file symbol graph ──────────────────────────────────────────
-function buildSymbolGraph(
-  fileId:   string,
-  rawNodes: GraphNode[],
-  rawEdges: GraphEdge[]
-): { nodes: RFNode[]; edges: RFEdge[] } {
-  const symFile: Record<string, string> = {};
-  rawEdges.forEach(e => { if (e.relation === "CONTAINS_SYMBOL") symFile[e.target] = e.source; });
-
-  // symbols that belong to this file
-  const localSyms = rawNodes.filter(
-    n => n.node_type === "symbol" && symFile[n.id] === fileId
-  );
-  const localIds = new Set(localSyms.map(n => n.id));
-
-  // CALLS edges where at least one end is local
-  const callEdges = rawEdges.filter(
-    e => e.relation === "CALLS" && (localIds.has(e.source) || localIds.has(e.target))
-  );
-
-  // external symbols referenced by CALLS
-  const externalIds = new Set<string>();
-  callEdges.forEach(e => {
-    if (!localIds.has(e.source)) externalIds.add(e.source);
-    if (!localIds.has(e.target)) externalIds.add(e.target);
-  });
-  const externalSyms = rawNodes.filter(n => externalIds.has(n.id));
-
-  const nodeMap: Record<string, GraphNode> = {};
-  [...localSyms, ...externalSyms].forEach(n => { nodeMap[n.id] = n; });
-
-  const rfNodes: RFNode[] = [
-    ...localSyms.map(s => ({
-      id:       s.id,
-      type:     "symbolNode",
-      position: { x: 0, y: 0 },
-      data:     s as unknown as D,
-      style:    { width: 240 },
-    })),
-    ...externalSyms.map(s => ({
-      id:       s.id,
-      type:     "ghostNode",
-      position: { x: 0, y: 0 },
-      data:     s as unknown as D,
-      style:    { width: 200 },
-    })),
-  ];
-
-  const rfEdges: RFEdge[] = callEdges.map((e, i) => ({
-    id:        `se-${i}`,
-    source:    e.source,
-    target:    e.target,
-    type:      "smoothstep",
-    animated:  true,
-    style:     { stroke: "#3978ed", strokeWidth: 1.5 },
-    markerEnd: { type: MarkerType.ArrowClosed, color: "#3978ed", width: 12, height: 12 },
-    label:     "calls",
-    labelStyle:   { fill: "#94a2b8", fontSize: 9, fontFamily: "monospace" },
-    labelBgStyle: { fill: "#0d1421", fillOpacity: 0.8 },
-  }));
-
-  return {
-    nodes: dagreLayout(rfNodes, rfEdges, { rankdir: "LR", nodeW: 240, nodeH: 60 }),
-    edges: rfEdges,
-  };
-}
-
-// ─── Detail panel ─────────────────────────────────────────────────────────────
-function DetailPanel({ node, onClose }: { node: GraphNode | null; onClose: () => void }) {
+function InspectorPanel({
+  node,
+  allNodes,
+  allEdges,
+  onClose,
+  onDrillIntoFile,
+  onFocusSymbol,
+}: {
+  node: GraphNode | null;
+  allNodes: GraphNode[];
+  allEdges: GraphEdge[];
+  onClose: () => void;
+  onDrillIntoFile: (fileNode: GraphNode) => void;
+  onFocusSymbol: (symNode: GraphNode) => void;
+}) {
   if (!node) return null;
+
   const isFile = node.node_type === "file";
-  const color  = SYM_COLOR[node.symbol_type ?? ""] ?? (isFile ? "#64748b" : "#3978ed");
-  const badge  = SYM_BADGE[node.symbol_type ?? ""] ?? (isFile ? "file" : node.node_type);
+  const color = SYM_COLOR[node.symbol_type || ""] || (isFile ? "#64748b" : "#3b82f6");
+  const badge = isFile ? "file" : SYM_BADGE[node.symbol_type || ""] || node.symbol_type;
+
+  // Compute incoming & outgoing callers
+  const nodeMap = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
+
+  const incomingCallers = useMemo(() => {
+    return allEdges
+      .filter((e) => e.target === node.id && (e.relation === "CALLS" || e.relation === "IMPORTS"))
+      .map((e) => ({ edge: e, node: nodeMap.get(e.source) }))
+      .filter((x): x is { edge: GraphEdge; node: GraphNode } => Boolean(x.node));
+  }, [allEdges, node.id, nodeMap]);
+
+  const outgoingCallees = useMemo(() => {
+    return allEdges
+      .filter((e) => e.source === node.id && (e.relation === "CALLS" || e.relation === "IMPORTS"))
+      .map((e) => ({ edge: e, node: nodeMap.get(e.target) }))
+      .filter((x): x is { edge: GraphEdge; node: GraphNode } => Boolean(x.node));
+  }, [allEdges, node.id, nodeMap]);
 
   return (
-    <div className="gn-detail">
-      <div className="gn-detail-hdr">
-        <span className="gn-detail-badge" style={{ background: color }}>{badge}</span>
-        <strong className="gn-detail-name">{node.label}</strong>
-        <button className="gn-detail-x" onClick={onClose}><X size={13} /></button>
+    <aside className="gn-inspector">
+      <div className="gn-inspector-header">
+        <div className="gn-inspector-title-row">
+          <span className="gn-inspector-badge" style={{ backgroundColor: color }}>
+            {badge}
+          </span>
+          <span className="gn-inspector-title" title={node.label}>
+            {node.name || node.label}
+          </span>
+        </div>
+        <button className="gn-icon-btn" onClick={onClose} title="Close inspector">
+          <X size={14} />
+        </button>
       </div>
-      <div className="gn-detail-rows">
-        {node.qualified_name && <Row k="Qualified" v={node.qualified_name} />}
-        {node.file            && <Row k="File"      v={node.file} />}
-        {node.line_start != null && <Row k="Lines" v={`${node.line_start} – ${node.line_end}`} />}
-        {node.parameters      && <Row k="Params"   v={node.parameters} block />}
-        {node.return_annotation && <Row k="Returns" v={node.return_annotation} />}
-        {node.bases?.length   && <Row k="Bases"    v={node.bases.join(", ")} />}
-        {node.decorators?.length && <Row k="Decorators" v={node.decorators.join(", ")} />}
-        {node.docstring && (
-          <div className="gn-detail-row">
-            <span className="gn-detail-k">Docstring</span>
-            <p className="gn-detail-doc">{node.docstring}</p>
-          </div>
+
+      <div className="gn-inspector-actions">
+        {isFile ? (
+          <button className="gn-action-btn primary" onClick={() => onDrillIntoFile(node)}>
+            <Compass size={13} /> Drill into file symbols
+          </button>
+        ) : (
+          <button className="gn-action-btn primary" onClick={() => onFocusSymbol(node)}>
+            <Focus size={13} /> Focus neighborhood
+          </button>
         )}
       </div>
-    </div>
-  );
-}
-function Row({ k, v, block }: { k: string; v: string; block?: boolean }) {
-  return (
-    <div className={`gn-detail-row${block ? " gn-detail-row--block" : ""}`}>
-      <span className="gn-detail-k">{k}</span>
-      <code className="gn-detail-v">{v}</code>
-    </div>
-  );
-}
 
-// ─── Legend ───────────────────────────────────────────────────────────────────
-function Legend({ view }: { view: "files" | "symbols" }) {
-  return (
-    <div className="gn-legend">
-      {view === "files" ? (
-        <>
-          <div className="gn-leg-title">File overview</div>
-          <div className="gn-leg-row"><span className="gn-leg-line" style={{ background: "#3978ed" }} /><span>calls (animated)</span></div>
-          <div className="gn-leg-row"><span className="gn-leg-line" style={{ background: "#f59e42" }} /><span>imports</span></div>
-          <div className="gn-leg-tip">Click a file node to drill in</div>
-        </>
-      ) : (
-        <>
-          <div className="gn-leg-title">Symbol detail</div>
-          {Object.entries(SYM_BADGE).map(([t, lbl]) => (
-            <div key={t} className="gn-leg-row">
-              <span className="gn-leg-dot" style={{ background: SYM_COLOR[t] }} />
-              <span>{lbl}</span>
-            </div>
-          ))}
-          <div className="gn-leg-row" style={{ marginTop: 4 }}>
-            <span className="gn-leg-dot" style={{ background: "#374151" }} />
-            <span>external ref</span>
+      <div className="gn-inspector-body">
+        {/* Properties Section */}
+        <div className="gn-inspector-section">
+          <span className="gn-sec-title">Properties</span>
+          <div className="gn-kv-list">
+            {node.qualified_name && (
+              <div className="gn-kv-row">
+                <span className="gn-k">Qualified</span>
+                <code className="gn-v">{node.qualified_name}</code>
+              </div>
+            )}
+            {node.file && (
+              <div className="gn-kv-row">
+                <span className="gn-k">File</span>
+                <code className="gn-v">{node.file}</code>
+              </div>
+            )}
+            {node.line_start != null && (
+              <div className="gn-kv-row">
+                <span className="gn-k">Lines</span>
+                <span className="gn-v">
+                  {node.line_start} – {node.line_end}
+                </span>
+              </div>
+            )}
+            {node.return_annotation && (
+              <div className="gn-kv-row">
+                <span className="gn-k">Returns</span>
+                <code className="gn-v">{node.return_annotation}</code>
+              </div>
+            )}
           </div>
-          <div className="gn-leg-tip">Click a symbol for details</div>
-        </>
-      )}
-    </div>
+        </div>
+
+        {/* Parameters Section */}
+        {node.parameters && (
+          <div className="gn-inspector-section">
+            <span className="gn-sec-title">Parameters</span>
+            <div className="gn-code-box">
+              <code>{node.parameters}</code>
+            </div>
+          </div>
+        )}
+
+        {/* Docstring Section */}
+        {node.docstring && (
+          <div className="gn-inspector-section">
+            <span className="gn-sec-title">Docstring</span>
+            <div className="gn-doc-box">
+              <p>{node.docstring}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Incoming dependencies (Who calls this?) */}
+        <div className="gn-inspector-section">
+          <div className="gn-sec-header">
+            <span className="gn-sec-title">Called By ({incomingCallers.length})</span>
+            <span className="gn-sec-sub">Upstream dependencies</span>
+          </div>
+          {incomingCallers.length === 0 ? (
+            <p className="gn-empty-hint">No callers detected in the indexed repo</p>
+          ) : (
+            <div className="gn-relation-list">
+              {incomingCallers.slice(0, 15).map(({ node: caller, edge }) => (
+                <button
+                  key={`${caller.id}-${edge.relation}`}
+                  className="gn-relation-item"
+                  onClick={() => onFocusSymbol(caller)}
+                >
+                  <span className="rel-tag">{edge.relation.toLowerCase()}</span>
+                  <div className="rel-info">
+                    <span className="rel-name">{caller.name || caller.label}</span>
+                    <span className="rel-file">{caller.file?.split("/").pop()}</span>
+                  </div>
+                  <ArrowRight size={12} className="rel-arr" />
+                </button>
+              ))}
+              {incomingCallers.length > 15 && (
+                <span className="gn-more-hint">+ {incomingCallers.length - 15} more callers</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Outgoing dependencies (What does this call?) */}
+        <div className="gn-inspector-section">
+          <div className="gn-sec-header">
+            <span className="gn-sec-title">Calls ({outgoingCallees.length})</span>
+            <span className="gn-sec-sub">Downstream dependencies</span>
+          </div>
+          {outgoingCallees.length === 0 ? (
+            <p className="gn-empty-hint">No downstream calls from this symbol</p>
+          ) : (
+            <div className="gn-relation-list">
+              {outgoingCallees.slice(0, 15).map(({ node: callee, edge }) => (
+                <button
+                  key={`${callee.id}-${edge.relation}`}
+                  className="gn-relation-item"
+                  onClick={() => onFocusSymbol(callee)}
+                >
+                  <span className="rel-tag">{edge.relation.toLowerCase()}</span>
+                  <div className="rel-info">
+                    <span className="rel-name">{callee.name || callee.label}</span>
+                    <span className="rel-file">{callee.file?.split("/").pop()}</span>
+                  </div>
+                  <ArrowRight size={12} className="rel-arr" />
+                </button>
+              ))}
+              {outgoingCallees.length > 15 && (
+                <span className="gn-more-hint">+ {outgoingCallees.length - 15} more callees</span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </aside>
   );
 }
 
-// ─── Breadcrumb ───────────────────────────────────────────────────────────────
-function Breadcrumb({
-  file, onBack,
-}: { file: string | null; onBack: () => void }) {
-  return (
-    <div className="gn-breadcrumb">
-      <button className="gn-bc-btn" onClick={onBack}>All files</button>
-      {file && (
-        <>
-          <ChevronDown size={11} className="gn-bc-sep" />
-          <span className="gn-bc-active">{file.split("/").pop()}</span>
-        </>
-      )}
-    </div>
-  );
-}
+// ─── Main Graph Canvas Component ────────────────────────────────────────────
 
-// ─── MAIN CANVAS ──────────────────────────────────────────────────────────────
-const EMPTY_N: RFNode[] = [];
-const EMPTY_E: RFEdge[] = [];
+const INIT_NODES: RFNode[] = [];
+const INIT_EDGES: RFEdge[] = [];
 
-function GraphCanvas({
+function GraphExplorerCanvas({
   rawNodes,
   rawEdges,
+  projectName,
+  projectId,
 }: {
   rawNodes: GraphNode[];
   rawEdges: GraphEdge[];
-  totalSummary: { nodes: number; edges: number };
+  projectName: string;
+  projectId: string;
 }) {
-  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<RFNode>(EMPTY_N);
-  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>(EMPTY_E);
+  const navigate = useNavigate();
 
-  const [view,         setView]         = useState<"files" | "symbols">("files");
-  const [focusFile,    setFocusFile]    = useState<GraphNode | null>(null);
+  // Mode and view states
+  const [viewMode, setViewMode] = useState<GraphViewMode>("architecture");
+  const [direction, setDirection] = useState<DirectionMode>("LR");
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
-  const [search,       setSearch]       = useState("");
-  const [showHelp,     setShowHelp]     = useState(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
-  const { fitView } = useReactFlow();
+  // Focus targets
+  const [drillFile, setDrillFile] = useState<GraphNode | null>(null);
+  const [focusedSymbol, setFocusedSymbol] = useState<GraphNode | null>(null);
 
-  const nodeMap = useMemo(() => {
-    const m: Record<string, GraphNode> = {};
-    rawNodes.forEach(n => { m[n.id] = n; });
-    return m;
+  // Filters
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedFileFilter, setSelectedFileFilter] = useState<string>("all");
+  const [hideIsolated, setHideIsolated] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const [showSidebar, setShowSidebar] = useState(true);
+
+  // Type filters
+  const [enabledTypes, setEnabledTypes] = useState<Record<string, boolean>>({
+    function: true,
+    async_function: true,
+    class: true,
+    method: true,
+  });
+
+  const { fitView, zoomIn, zoomOut } = useReactFlow();
+
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<RFNode>(INIT_NODES);
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>(INIT_EDGES);
+
+  // Quick lookup maps
+  const nodeMap = useMemo(() => new Map(rawNodes.map((n) => [n.id, n])), [rawNodes]);
+
+  const symToFileMap = useMemo(() => {
+    const map = new Map<string, string>();
+    rawEdges.forEach((e) => {
+      if (e.relation === "CONTAINS_SYMBOL") {
+        map.set(e.target, e.source);
+      }
+    });
+    return map;
+  }, [rawEdges]);
+
+  // List of all python files
+  const fileList = useMemo(() => {
+    return rawNodes.filter((n) => n.node_type === "file").sort((a, b) => a.label.localeCompare(b.label));
   }, [rawNodes]);
 
-  // Filtered file nodes for search in file view
-  const filteredRawNodes = useMemo(() => {
-    if (view !== "files" || !search.trim()) return rawNodes;
-    const q = search.toLowerCase();
-    // Keep all nodes but mark file nodes that don't match
-    return rawNodes.filter(n =>
-      n.node_type !== "file" || n.label.toLowerCase().includes(q)
-    );
-  }, [rawNodes, search, view]);
+  // Top files by connectivity
+  const fileStats = useMemo(() => {
+    const symCount: Record<string, number> = {};
+    const callIn: Record<string, number> = {};
+    const callOut: Record<string, number> = {};
 
-  // Filtered symbol nodes for search in symbol view
-  const filteredSymbols = useMemo(() => {
-    if (view !== "symbols" || !search.trim()) return rawNodes;
-    const q = search.toLowerCase();
-    return rawNodes.filter(n =>
-      n.node_type !== "symbol" ||
-      n.label.toLowerCase().includes(q) ||
-      n.name?.toLowerCase().includes(q) ||
-      n.qualified_name?.toLowerCase().includes(q)
-    );
-  }, [rawNodes, search, view]);
+    rawNodes.forEach((n) => {
+      if (n.node_type === "symbol") {
+        const f = symToFileMap.get(n.id);
+        if (f) symCount[f] = (symCount[f] || 0) + 1;
+      }
+    });
 
-  // Build & layout whenever view or focus changes
-  useEffect(() => {
-    let nodes: RFNode[], edges: RFEdge[];
-    if (view === "files") {
-      ({ nodes, edges } = buildFileGraph(filteredRawNodes, rawEdges));
-    } else {
-      if (!focusFile) return;
-      ({ nodes, edges } = buildSymbolGraph(focusFile.id, filteredSymbols, rawEdges));
+    rawEdges.forEach((e) => {
+      if (e.relation === "CALLS") {
+        const sf = symToFileMap.get(e.source);
+        const tf = symToFileMap.get(e.target);
+        if (sf && tf && sf !== tf) {
+          callOut[sf] = (callOut[sf] || 0) + 1;
+          callIn[tf] = (callIn[tf] || 0) + 1;
+        }
+      }
+    });
+
+    return { symCount, callIn, callOut };
+  }, [rawNodes, rawEdges, symToFileMap]);
+
+  // Connected nodes map for hover highlighting
+  const connectedNeighborhood = useMemo(() => {
+    if (!hoveredNodeId && !selectedNode) return null;
+    const targetId = hoveredNodeId || selectedNode?.id;
+    if (!targetId) return null;
+
+    const connectedNodeIds = new Set<string>([targetId]);
+    const connectedEdgeIds = new Set<string>();
+
+    rawEdges.forEach((e, idx) => {
+      if (e.source === targetId || e.target === targetId) {
+        connectedNodeIds.add(e.source);
+        connectedNodeIds.add(e.target);
+        connectedEdgeIds.add(`e-${idx}`);
+        connectedEdgeIds.add(`fe-${idx}`);
+        connectedEdgeIds.add(`se-${idx}`);
+        connectedEdgeIds.add(`ne-${idx}`);
+      }
+    });
+
+    return { connectedNodeIds, connectedEdgeIds };
+  }, [hoveredNodeId, selectedNode, rawEdges]);
+
+  // ─── Graph Builder Engine ─────────────────────────────────────────────────
+
+  const buildGraphModel = useCallback(() => {
+    let outputNodes: RFNode[] = [];
+    let outputEdges: RFEdge[] = [];
+
+    const isConnectedHover = (nodeId: string) => {
+      if (!connectedNeighborhood) return { isDimmed: false, isHighlighted: false };
+      const isHighlighted = connectedNeighborhood.connectedNodeIds.has(nodeId);
+      return { isHighlighted, isDimmed: !isHighlighted };
+    };
+
+    // 1. Architecture View (Files & Inter-file Connections)
+    if (viewMode === "architecture") {
+      let files = fileList;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        files = files.filter((f) => f.label.toLowerCase().includes(q));
+      }
+
+      // Filter isolated files if requested
+      if (hideIsolated) {
+        files = files.filter((f) => {
+          const cIn = fileStats.callIn[f.id] || 0;
+          const cOut = fileStats.callOut[f.id] || 0;
+          return cIn > 0 || cOut > 0;
+        });
+      }
+
+      const fileIdSet = new Set(files.map((f) => f.id));
+
+      outputNodes = files.map((f) => {
+        const { isDimmed, isHighlighted } = isConnectedHover(f.id);
+        return {
+          id: f.id,
+          type: "architectureFileNode",
+          position: { x: 0, y: 0 },
+          data: {
+            ...f,
+            _direction: direction,
+            _symCount: fileStats.symCount[f.id] || 0,
+            _callIn: fileStats.callIn[f.id] || 0,
+            _callOut: fileStats.callOut[f.id] || 0,
+            _isDimmed: isDimmed,
+            _isHighlighted: isHighlighted,
+          },
+          style: { width: 260, height: 110 },
+        };
+      });
+
+      // Deduplicate file-to-file calls
+      const edgeTracker = new Map<string, number>();
+
+      rawEdges.forEach((e) => {
+        if (e.relation !== "CALLS" && e.relation !== "IMPORTS") return;
+        const sf = e.relation === "CALLS" ? symToFileMap.get(e.source) : `file:${e.source.replace("file:", "")}`;
+        const tf = e.relation === "CALLS" ? symToFileMap.get(e.target) : `file:${e.target.replace("file:", "")}`;
+
+        if (!sf || !tf || sf === tf) return;
+        if (!fileIdSet.has(sf) || !fileIdSet.has(tf)) return;
+
+        const key = `${sf}->${tf}`;
+        edgeTracker.set(key, (edgeTracker.get(key) || 0) + 1);
+      });
+
+      let edgeIdx = 0;
+      edgeTracker.forEach((count, key) => {
+        const [source, target] = key.split("->");
+        const isHovered =
+          connectedNeighborhood?.connectedNodeIds.has(source) &&
+          connectedNeighborhood?.connectedNodeIds.has(target);
+
+        outputEdges.push({
+          id: `fe-${edgeIdx++}`,
+          source,
+          target,
+          type: "smoothstep",
+          animated: true,
+          label: `${count} call${count > 1 ? "s" : ""}`,
+          style: {
+            stroke: isHovered ? "#38bdf8" : "#3b82f6",
+            strokeWidth: isHovered ? 2.5 : Math.min(1 + count * 0.4, 4),
+            opacity: connectedNeighborhood && !isHovered ? 0.2 : 0.85,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: isHovered ? "#38bdf8" : "#3b82f6",
+            width: 14,
+            height: 14,
+          },
+          labelStyle: { fill: "#94a3b8", fontSize: 10, fontWeight: 600, fontFamily: "monospace" },
+          labelBgStyle: { fill: "#0b1220", fillOpacity: 0.9 },
+        });
+      });
     }
+
+    // 2. File Detail View (Single File drill-down)
+    else if (viewMode === "fileDetail" && drillFile) {
+      const localSyms = rawNodes.filter(
+        (n) =>
+          n.node_type === "symbol" &&
+          symToFileMap.get(n.id) === drillFile.id &&
+          enabledTypes[n.symbol_type || "function"] !== false
+      );
+      const localIds = new Set(localSyms.map((n) => n.id));
+
+      const callEdges = rawEdges.filter(
+        (e) => e.relation === "CALLS" && (localIds.has(e.source) || localIds.has(e.target))
+      );
+
+      const externalIds = new Set<string>();
+      callEdges.forEach((e) => {
+        if (!localIds.has(e.source)) externalIds.add(e.source);
+        if (!localIds.has(e.target)) externalIds.add(e.target);
+      });
+
+      const externalSyms = rawNodes.filter((n) => externalIds.has(n.id));
+
+      outputNodes = [
+        ...localSyms.map((s) => {
+          const { isDimmed, isHighlighted } = isConnectedHover(s.id);
+          return {
+            id: s.id,
+            type: "symbolNode",
+            position: { x: 0, y: 0 },
+            data: {
+              ...s,
+              _direction: direction,
+              _isDimmed: isDimmed,
+              _isHighlighted: isHighlighted,
+            },
+            style: { width: 250, height: 85 },
+          };
+        }),
+        ...externalSyms.map((s) => {
+          const { isDimmed, isHighlighted } = isConnectedHover(s.id);
+          return {
+            id: s.id,
+            type: "ghostNode",
+            position: { x: 0, y: 0 },
+            data: {
+              ...s,
+              _direction: direction,
+              _isDimmed: isDimmed,
+              _isHighlighted: isHighlighted,
+            },
+            style: { width: 220, height: 65 },
+          };
+        }),
+      ];
+
+      outputEdges = callEdges.map((e, idx) => {
+        const isHovered =
+          connectedNeighborhood?.connectedNodeIds.has(e.source) &&
+          connectedNeighborhood?.connectedNodeIds.has(e.target);
+
+        return {
+          id: `se-${idx}`,
+          source: e.source,
+          target: e.target,
+          type: "smoothstep",
+          animated: true,
+          label: "calls",
+          style: {
+            stroke: isHovered ? "#38bdf8" : "#6366f1",
+            strokeWidth: isHovered ? 2.5 : 1.5,
+            opacity: connectedNeighborhood && !isHovered ? 0.2 : 0.85,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: isHovered ? "#38bdf8" : "#6366f1",
+            width: 14,
+            height: 14,
+          },
+          labelStyle: { fill: "#94a3b8", fontSize: 9, fontFamily: "monospace" },
+          labelBgStyle: { fill: "#0b1220", fillOpacity: 0.85 },
+        };
+      });
+    }
+
+    // 3. Neighborhood / Blast Radius View (1-2 hops around a chosen symbol)
+    else if (viewMode === "neighborhood" && focusedSymbol) {
+      const targetId = focusedSymbol.id;
+      const hop1Nodes = new Set<string>([targetId]);
+
+      rawEdges.forEach((e) => {
+        if (e.relation === "CALLS" || e.relation === "IMPORTS") {
+          if (e.source === targetId) hop1Nodes.add(e.target);
+          if (e.target === targetId) hop1Nodes.add(e.source);
+        }
+      });
+
+      const relevantNodes = rawNodes.filter((n) => hop1Nodes.has(n.id));
+      const relevantEdges = rawEdges.filter(
+        (e) => (e.relation === "CALLS" || e.relation === "IMPORTS") && hop1Nodes.has(e.source) && hop1Nodes.has(e.target)
+      );
+
+      outputNodes = relevantNodes.map((s) => {
+        const isTarget = s.id === targetId;
+        const { isDimmed, isHighlighted } = isConnectedHover(s.id);
+
+        return {
+          id: s.id,
+          type: "symbolNode",
+          position: { x: 0, y: 0 },
+          data: {
+            ...s,
+            _direction: direction,
+            _isDimmed: isDimmed,
+            _isHighlighted: isTarget || isHighlighted,
+          },
+          style: {
+            width: isTarget ? 270 : 240,
+            height: isTarget ? 95 : 80,
+          },
+        };
+      });
+
+      outputEdges = relevantEdges.map((e, idx) => {
+        const isCall = e.relation === "CALLS";
+        return {
+          id: `ne-${idx}`,
+          source: e.source,
+          target: e.target,
+          type: "smoothstep",
+          animated: isCall,
+          label: isCall ? "calls" : "imports",
+          style: {
+            stroke: isCall ? "#38bdf8" : "#f59e0b",
+            strokeWidth: 2,
+          },
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: isCall ? "#38bdf8" : "#f59e0b",
+            width: 14,
+            height: 14,
+          },
+          labelStyle: { fill: "#cbd5e1", fontSize: 9, fontFamily: "monospace" },
+          labelBgStyle: { fill: "#0b1220", fillOpacity: 0.9 },
+        };
+      });
+    }
+
+    // 4. Global Call Graph (Filtered by file or search)
+    else if (viewMode === "callgraph") {
+      let syms = rawNodes.filter(
+        (n) => n.node_type === "symbol" && enabledTypes[n.symbol_type || "function"] !== false
+      );
+
+      if (selectedFileFilter !== "all") {
+        syms = syms.filter((s) => symToFileMap.get(s.id) === selectedFileFilter);
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        syms = syms.filter((s) => s.label.toLowerCase().includes(q) || s.name?.toLowerCase().includes(q));
+      }
+
+      const symIdSet = new Set(syms.map((s) => s.id));
+      const edges = rawEdges.filter((e) => e.relation === "CALLS" && symIdSet.has(e.source) && symIdSet.has(e.target));
+
+      if (hideIsolated) {
+        const connectedIds = new Set<string>();
+        edges.forEach((e) => {
+          connectedIds.add(e.source);
+          connectedIds.add(e.target);
+        });
+        syms = syms.filter((s) => connectedIds.has(s.id));
+      }
+
+      outputNodes = syms.map((s) => {
+        const { isDimmed, isHighlighted } = isConnectedHover(s.id);
+        return {
+          id: s.id,
+          type: "symbolNode",
+          position: { x: 0, y: 0 },
+          data: {
+            ...s,
+            _direction: direction,
+            _isDimmed: isDimmed,
+            _isHighlighted: isHighlighted,
+          },
+          style: { width: 240, height: 80 },
+        };
+      });
+
+      outputEdges = edges.map((e, idx) => ({
+        id: `cge-${idx}`,
+        source: e.source,
+        target: e.target,
+        type: "smoothstep",
+        animated: true,
+        style: { stroke: "#6366f1", strokeWidth: 1.5 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: "#6366f1", width: 14, height: 14 },
+      }));
+    }
+
+    // Run Dagre Layout
+    const laidOutNodes = runDagreLayout(outputNodes, outputEdges, {
+      direction,
+      nodeW: 250,
+      nodeH: 80,
+      rankSep: direction === "LR" ? 80 : 60,
+      nodeSep: 40,
+    });
+
+    return { nodes: laidOutNodes, edges: outputEdges };
+  }, [
+    viewMode,
+    drillFile,
+    focusedSymbol,
+    direction,
+    searchQuery,
+    selectedFileFilter,
+    hideIsolated,
+    enabledTypes,
+    fileList,
+    rawNodes,
+    rawEdges,
+    fileStats,
+    symToFileMap,
+    connectedNeighborhood,
+  ]);
+
+  // Update layout when dependencies change
+  useEffect(() => {
+    const { nodes, edges } = buildGraphModel();
     setRfNodes(nodes);
     setRfEdges(edges);
-    const t = setTimeout(() => fitView({ padding: 0.12, duration: 500 }), 120);
-    return () => clearTimeout(t);
-  }, [view, focusFile, filteredRawNodes, filteredSymbols, rawEdges]);
+    const timer = setTimeout(() => fitView({ padding: 0.15, duration: 400 }), 100);
+    return () => clearTimeout(timer);
+  }, [buildGraphModel, fitView]);
 
-  const onNodeClick = useCallback((_: unknown, node: RFNode) => {
-    const gn = nodeMap[node.id];
-    if (!gn) return;
-    if (gn.node_type === "file") {
-      // Drill into file
-      setFocusFile(gn);
-      setView("symbols");
-      setSelectedNode(null);
-      setSearch("");
-    } else {
-      setSelectedNode(gn);
-    }
-  }, [nodeMap]);
+  // Node clicks
+  const handleNodeClick = useCallback(
+    (_: unknown, rfNode: RFNode) => {
+      const raw = nodeMap.get(rfNode.id);
+      if (!raw) return;
 
-  function goBack() {
-    setView("files");
-    setFocusFile(null);
+      setSelectedNode(raw);
+
+      // If user clicks a file node while in architecture view, allow easy inspection
+      if (raw.node_type === "file" && viewMode === "architecture") {
+        // Can inspect or drill
+      }
+    },
+    [nodeMap, viewMode]
+  );
+
+  const handleDrillIntoFile = (fileNode: GraphNode) => {
+    setDrillFile(fileNode);
+    setViewMode("fileDetail");
+    setSelectedNode(fileNode);
+  };
+
+  const handleFocusSymbol = (symNode: GraphNode) => {
+    setFocusedSymbol(symNode);
+    setViewMode("neighborhood");
+    setSelectedNode(symNode);
+  };
+
+  const resetToArchitecture = () => {
+    setViewMode("architecture");
+    setDrillFile(null);
+    setFocusedSymbol(null);
     setSelectedNode(null);
-    setSearch("");
-  }
-
-  const stats = view === "files"
-    ? `${rfNodes.length} files · ${rfEdges.length} cross-file edges`
-    : `${rfNodes.length} symbols · ${rfEdges.length} call edges`;
+  };
 
   return (
-    <div className="gn-canvas-wrapper">
-      {/* ── Toolbar ── */}
-      <div className="gn-toolbar">
-        {view === "symbols" && focusFile && (
-          <Breadcrumb file={focusFile.label} onBack={goBack} />
-        )}
-        {view === "files" && (
-          <div className="gn-search">
-            <Search size={12} />
-            <input
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              placeholder="Search files…"
-            />
-            {search && <button onClick={() => setSearch("")}><X size={11} /></button>}
+    <div className="gn-explorer-root">
+      {/* ── Top Header Navigation Bar ── */}
+      <header className="gn-header">
+        <div className="gn-header-left">
+          <button className="gn-nav-back" onClick={() => navigate(`/projects/${projectId}`)}>
+            <ArrowLeft size={15} /> Explorer
+          </button>
+          <div className="gn-header-divider" />
+          <div className="gn-header-project">
+            <Layers size={16} className="gn-proj-icon" />
+            <span className="gn-proj-name">{projectName || "Repository"}</span>
           </div>
-        )}
-        {view === "symbols" && (
-          <div className="gn-search">
-            <Search size={12} />
-            <input
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              placeholder="Search symbols…"
-            />
-            {search && <button onClick={() => setSearch("")}><X size={11} /></button>}
-          </div>
-        )}
+        </div>
 
-        <button
-          className="gn-tb-btn"
-          onClick={() => fitView({ padding: 0.12, duration: 400 })}
-        >
-          <Maximize2 size={12} /> Fit
-        </button>
+        {/* View Switcher Pills */}
+        <div className="gn-view-pills">
+          <button
+            className={`gn-pill-btn ${viewMode === "architecture" ? "active" : ""}`}
+            onClick={resetToArchitecture}
+          >
+            <Layers size={13} /> Architecture
+          </button>
+          <button
+            className={`gn-pill-btn ${viewMode === "callgraph" ? "active" : ""}`}
+            onClick={() => {
+              setViewMode("callgraph");
+              setSelectedNode(null);
+            }}
+          >
+            <Network size={13} /> Call Graph
+          </button>
+          {drillFile && (
+            <button
+              className={`gn-pill-btn ${viewMode === "fileDetail" ? "active" : ""}`}
+              onClick={() => setViewMode("fileDetail")}
+            >
+              <FileCode2 size={13} /> {drillFile.label.split("/").pop()}
+            </button>
+          )}
+          {focusedSymbol && (
+            <button
+              className={`gn-pill-btn ${viewMode === "neighborhood" ? "active" : ""}`}
+              onClick={() => setViewMode("neighborhood")}
+            >
+              <Focus size={13} /> Blast Radius ({focusedSymbol.name || focusedSymbol.label})
+            </button>
+          )}
+        </div>
 
-        <button
-          className={`gn-tb-btn${showHelp ? " gn-tb-active" : ""}`}
-          onClick={() => setShowHelp(v => !v)}
-        >
-          <Info size={12} /> Help
-        </button>
+        <div className="gn-header-right">
+          <button
+            className="gn-action-btn secondary"
+            onClick={() => setDirection((d) => (d === "LR" ? "TB" : "LR"))}
+            title="Toggle layout direction (Horizontal / Vertical)"
+          >
+            <SlidersHorizontal size={13} /> {direction === "LR" ? "Horizontal" : "Vertical"}
+          </button>
+          <button
+            className="gn-action-btn primary-glow"
+            onClick={() => navigate(`/projects/${projectId}/analyze`)}
+          >
+            <Zap size={14} /> Analyze Diff
+          </button>
+        </div>
+      </header>
 
-        <span className="gn-stats-pill">{stats}</span>
+      {/* ── Sub-header / Breadcrumb Bar ── */}
+      <div className="gn-sub-bar">
+        <div className="gn-sub-breadcrumbs">
+          <button className="gn-crumb-link" onClick={resetToArchitecture}>
+            All Architecture
+          </button>
+          {viewMode === "fileDetail" && drillFile && (
+            <>
+              <ChevronRight size={13} className="gn-crumb-sep" />
+              <span className="gn-crumb-current">{drillFile.label}</span>
+            </>
+          )}
+          {viewMode === "neighborhood" && focusedSymbol && (
+            <>
+              <ChevronRight size={13} className="gn-crumb-sep" />
+              <span className="gn-crumb-current">Focus: {focusedSymbol.qualified_name || focusedSymbol.label}</span>
+            </>
+          )}
+          {viewMode === "callgraph" && (
+            <>
+              <ChevronRight size={13} className="gn-crumb-sep" />
+              <span className="gn-crumb-current">Repository Call Graph</span>
+            </>
+          )}
+        </div>
+
+        <div className="gn-sub-stats">
+          <span className="gn-count-tag">
+            <strong>{rfNodes.length}</strong> nodes visible
+          </span>
+          <span className="gn-count-tag">
+            <strong>{rfEdges.length}</strong> connections
+          </span>
+        </div>
       </div>
 
-      {/* ── Help banner ── */}
-      {showHelp && (
-        <div className="gn-help-bar">
-          {view === "files"
-            ? "📁 File overview — each box is a .py file. Arrows show cross-file calls (blue, animated) and imports (orange). Click a file to drill into its symbols."
-            : "🔍 Symbol detail — solid-border nodes are from this file, dashed are external references. Arrows show call direction. Click any node for details."}
-        </div>
-      )}
+      {/* ── Main Workspace Body ── */}
+      <div className="gn-body">
+        {/* ── Left Quick Navigation & Filter Sidebar ── */}
+        {showSidebar && (
+          <aside className="gn-left-sidebar">
+            <div className="gn-sidebar-section">
+              <div className="gn-search-input-box">
+                <Search size={13} />
+                <input
+                  type="text"
+                  placeholder="Search symbols or files…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button onClick={() => setSearchQuery("")}>
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
 
-      {/* ── Canvas ── */}
-      <ReactFlow<RFNode, RFEdge>
-        nodes={rfNodes}
-        edges={rfEdges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeClick={onNodeClick}
-        onPaneClick={() => setSelectedNode(null)}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.12 }}
-        minZoom={0.05}
-        maxZoom={3}
-        proOptions={{ hideAttribution: true }}
-        defaultEdgeOptions={{ type: "smoothstep" }}
-      >
-        <Background color="#192231" gap={32} size={1} />
+            {/* Quick File Switcher */}
+            <div className="gn-sidebar-section gn-sidebar-flex">
+              <div className="gn-section-header">
+                <span className="gn-sec-title">Repository Files ({fileList.length})</span>
+                <span className="gn-sec-count">in graph</span>
+              </div>
+              <div className="gn-file-scroll-list">
+                {fileList.map((f) => {
+                  const syms = fileStats.symCount[f.id] || 0;
+                  const cIn = fileStats.callIn[f.id] || 0;
+                  const cOut = fileStats.callOut[f.id] || 0;
+                  const isCurrent = drillFile?.id === f.id;
 
-        <MiniMap<RFNode>
-          style={{ background: "#0d1421", border: "1px solid #263247", borderRadius: 8 }}
-          nodeColor={n => {
-            if (n.type === "fileNode")   return FILE_PALETTE[(n.data._colorIdx as number) % FILE_PALETTE.length];
-            if (n.type === "ghostNode")  return "#374151";
-            const gn = n.data as unknown as GraphNode;
-            return SYM_COLOR[gn.symbol_type ?? ""] ?? "#3978ed";
-          }}
-          maskColor="rgba(0,0,0,0.5)"
-        />
+                  return (
+                    <button
+                      key={f.id}
+                      className={`gn-sidebar-file-item ${isCurrent ? "is-active" : ""}`}
+                      onClick={() => handleDrillIntoFile(f)}
+                    >
+                      <FileCode2 size={13} className="file-item-icon" />
+                      <div className="file-item-info">
+                        <span className="file-item-name">{f.label.split("/").pop()}</span>
+                        <span className="file-item-stats">
+                          {syms} syms · {cIn}↓ {cOut}↑
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        <Controls
-          style={{ background: "#0d1421", border: "1px solid #263247", borderRadius: 8 }}
-          showInteractive={false}
-        />
+            {/* Filters Section */}
+            <div className="gn-sidebar-section">
+              <div className="gn-section-header">
+                <span className="gn-sec-title">Symbol Types</span>
+              </div>
+              <div className="gn-options-list">
+                {(["function", "async_function", "class", "method"] as const).map((t) => (
+                  <label key={t} className="gn-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={enabledTypes[t] !== false}
+                      onChange={(e) =>
+                        setEnabledTypes((prev) => ({
+                          ...prev,
+                          [t]: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span style={{ color: SYM_COLOR[t] }}>{SYM_BADGE[t]}</span>
+                    <span>{t.replace("_", " ")}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
 
-        <Panel position="bottom-left">
-          <Legend view={view} />
-        </Panel>
-      </ReactFlow>
+            {viewMode === "callgraph" && (
+              <div className="gn-sidebar-section">
+                <div className="gn-section-header">
+                  <span className="gn-sec-title">Filter by File</span>
+                </div>
+                <select
+                  className="gn-select-box"
+                  value={selectedFileFilter}
+                  onChange={(e) => setSelectedFileFilter(e.target.value)}
+                >
+                  <option value="all">All Files</option>
+                  {fileList.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label.split("/").pop()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-      {/* ── Detail panel ── */}
-      <DetailPanel
-        node={selectedNode}
-        onClose={() => setSelectedNode(null)}
-      />
+            <div className="gn-sidebar-section">
+              <div className="gn-section-header">
+                <span className="gn-sec-title">Graph Display</span>
+              </div>
+              <div className="gn-options-list">
+                <label className="gn-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={hideIsolated}
+                    onChange={(e) => setHideIsolated(e.target.checked)}
+                  />
+                  <span>Hide disconnected nodes</span>
+                </label>
+                <label className="gn-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={showMinimap}
+                    onChange={(e) => setShowMinimap(e.target.checked)}
+                  />
+                  <span>Show MiniMap overview</span>
+                </label>
+              </div>
+            </div>
+          </aside>
+        )}
+
+        {/* ── React Flow Interactive Canvas ── */}
+        <main className="gn-canvas-container">
+          {/* Floating Canvas Controls Overlay */}
+          <div className="gn-canvas-controls">
+            <button
+              className="gn-ctrl-btn"
+              onClick={() => setShowSidebar((v) => !v)}
+              title={showSidebar ? "Hide sidebar" : "Show sidebar"}
+            >
+              <Filter size={13} />
+            </button>
+            <div className="gn-ctrl-divider" />
+            <button className="gn-ctrl-btn" onClick={() => zoomIn({ duration: 200 })} title="Zoom In">
+              +
+            </button>
+            <button className="gn-ctrl-btn" onClick={() => zoomOut({ duration: 200 })} title="Zoom Out">
+              −
+            </button>
+            <button
+              className="gn-ctrl-btn"
+              onClick={() => fitView({ padding: 0.15, duration: 400 })}
+              title="Fit to Screen"
+            >
+              <Maximize2 size={13} />
+            </button>
+          </div>
+
+          <ReactFlow<RFNode, RFEdge>
+            nodes={rfNodes}
+            edges={rfEdges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeClick={handleNodeClick}
+            onNodeMouseEnter={(_, n) => setHoveredNodeId(n.id)}
+            onNodeMouseLeave={() => setHoveredNodeId(null)}
+            onPaneClick={() => setSelectedNode(null)}
+            nodeTypes={nodeTypes}
+            fitView
+            fitViewOptions={{ padding: 0.15 }}
+            minZoom={0.05}
+            maxZoom={2.8}
+            proOptions={{ hideAttribution: true }}
+            defaultEdgeOptions={{ type: "smoothstep" }}
+          >
+            <Background color="#162234" gap={26} size={1} />
+
+            {showMinimap && (
+              <MiniMap<RFNode>
+                style={{
+                  background: "#080e1a",
+                  border: "1px solid #1e2d44",
+                  borderRadius: 10,
+                  boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
+                }}
+                nodeColor={(n) => {
+                  if (n.type === "architectureFileNode") return "#3b82f6";
+                  if (n.type === "ghostNode") return "#475569";
+                  const gn = n.data as unknown as GraphNode;
+                  return SYM_COLOR[gn.symbol_type || ""] || "#3b82f6";
+                }}
+                maskColor="rgba(8, 14, 26, 0.65)"
+              />
+            )}
+
+            <Controls
+              style={{
+                background: "#0d1524",
+                border: "1px solid #1e2d44",
+                borderRadius: 8,
+              }}
+              showInteractive={false}
+            />
+
+            {/* Floating Legend */}
+            <Panel position="bottom-left">
+              <div className="gn-floating-legend">
+                <span className="gn-leg-header">Legend</span>
+                {viewMode === "architecture" ? (
+                  <div className="gn-leg-items">
+                    <div className="gn-leg-item">
+                      <span className="gn-color-dot" style={{ backgroundColor: "#3b82f6" }} />
+                      <span>Python File Card</span>
+                    </div>
+                    <div className="gn-leg-item">
+                      <span className="gn-color-line" style={{ backgroundColor: "#3b82f6" }} />
+                      <span>Calls between files</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="gn-leg-items">
+                    <div className="gn-leg-item">
+                      <span className="gn-color-dot" style={{ backgroundColor: "#3b82f6" }} />
+                      <span>function</span>
+                    </div>
+                    <div className="gn-leg-item">
+                      <span className="gn-color-dot" style={{ backgroundColor: "#8b5cf6" }} />
+                      <span>method</span>
+                    </div>
+                    <div className="gn-leg-item">
+                      <span className="gn-color-dot" style={{ backgroundColor: "#f59e0b" }} />
+                      <span>class</span>
+                    </div>
+                    <div className="gn-leg-item">
+                      <span className="gn-color-dot" style={{ backgroundColor: "#475569" }} />
+                      <span>external ghost</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </ReactFlow>
+
+          {/* ── Slide-in Inspector Panel ── */}
+          <InspectorPanel
+            node={selectedNode}
+            allNodes={rawNodes}
+            allEdges={rawEdges}
+            onClose={() => setSelectedNode(null)}
+            onDrillIntoFile={handleDrillIntoFile}
+            onFocusSymbol={handleFocusSymbol}
+          />
+        </main>
+      </div>
     </div>
   );
 }
 
-// ─── Page ─────────────────────────────────────────────────────────────────────
+// ─── Top-level Page Wrapper ─────────────────────────────────────────────────
+
 export default function DependencyGraph() {
   const { projectId } = useParams<{ projectId: string }>();
-  const navigate      = useNavigate();
+  const navigate = useNavigate();
 
-  const [loading,  setLoading]  = useState(true);
-  const [error,    setError]    = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [project, setProject] = useState<Project | null>(null);
   const [rawNodes, setRawNodes] = useState<GraphNode[]>([]);
   const [rawEdges, setRawEdges] = useState<GraphEdge[]>([]);
-  const [summary,  setSummary]  = useState({ nodes: 0, edges: 0 });
 
   useEffect(() => {
     if (!projectId) return;
     setLoading(true);
     setError("");
-    getGraphData(projectId)
-      .then(data => { setRawNodes(data.nodes); setRawEdges(data.edges); setSummary(data.summary); })
-      .catch(err => {
-        const msg: string = err.message ?? "Failed to load graph";
+
+    Promise.all([getProject(projectId), getGraphData(projectId)])
+      .then(([projData, graphData]) => {
+        setProject(projData);
+        setRawNodes(graphData.nodes);
+        setRawEdges(graphData.edges);
+      })
+      .catch((err) => {
+        const msg = err.message || "Failed to load dependency graph";
         setError(
           msg.toLowerCase().includes("not been built") || msg.toLowerCase().includes("not found")
-            ? 'Dependency graph not built yet — go to the Project Explorer and click "Index & Build Graph" first.'
+            ? 'Dependency graph not built yet. Go back to Project Explorer and click "Index & Build Graph" first.'
             : msg
         );
       })
       .finally(() => setLoading(false));
   }, [projectId]);
 
+  if (loading) {
+    return (
+      <div className="gn-shell-loading">
+        <Loader2 size={36} className="spin" />
+        <p>Analyzing codebase & building dependency graph…</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="gn-shell-error">
+        <Package size={44} className="err-icon" />
+        <p className="err-msg">{error}</p>
+        <button className="gn-action-btn primary" onClick={() => navigate(`/projects/${projectId}`)}>
+          Return to Explorer
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="gn-shell">
-      <header className="gn-topbar">
-        <button className="gn-back" onClick={() => navigate(`/projects/${projectId}`)}>
-          <ArrowLeft size={15} /> Explorer
-        </button>
-        <div className="gn-topbar-center">
-          <Sparkles size={16} />
-          <strong>Dependency Graph</strong>
-          {!loading && !error && (
-            <span className="gn-topbar-sub">
-              {summary.nodes} symbols · {summary.edges} relations
-            </span>
-          )}
-        </div>
-        <button className="gn-topbar-action" onClick={() => navigate(`/projects/${projectId}/analyze`)}>
-          Analyze Diff →
-        </button>
-      </header>
-
-      {loading && (
-        <div className="gn-center">
-          <Loader2 size={34} className="spin" />
-          <p>Loading dependency graph…</p>
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="gn-center">
-          <Package2 size={40} className="gn-center-icon" />
-          <p className="gn-error-msg">{error}</p>
-          <button className="gn-go-btn" onClick={() => navigate(`/projects/${projectId}`)}>
-            Go to Explorer
-          </button>
-        </div>
-      )}
-
-      {!loading && !error && (
-        <ReactFlowProvider>
-          <GraphCanvas rawNodes={rawNodes} rawEdges={rawEdges} totalSummary={summary} />
-        </ReactFlowProvider>
-      )}
-    </div>
+    <ReactFlowProvider>
+      <GraphExplorerCanvas
+        rawNodes={rawNodes}
+        rawEdges={rawEdges}
+        projectName={project?.name || "Repository"}
+        projectId={projectId!}
+      />
+    </ReactFlowProvider>
   );
 }
