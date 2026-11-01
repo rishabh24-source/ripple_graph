@@ -1,0 +1,41 @@
+# Python virtual environments
+backend/aivenv/
+venv/
+.venv/
+env/
+.env/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+node_modules/
+frontend/dist/
+dist/
+.vite/
+
+# Application storage & user uploads
+storage/repositories/
+storage/uploads/
+storage/*
+!storage/.gitkeep
+
+# Environment & local configs
+.env
+.env.*
+!.env.example
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
