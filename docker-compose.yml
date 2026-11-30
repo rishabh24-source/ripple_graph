@@ -24,7 +24,7 @@ services:
       STORAGE_PATH: /storage
       DATABASE_URL: postgresql+psycopg://ripplegraph:ripplegraph_dev_password@postgres:5432/ripplegraph
       WORKER_MODE: external
-      CORS_ORIGINS: '["http://localhost","capacitor://localhost","http://localhost:5173","http://localhost:8080"]'
+      CORS_ORIGINS: '["http://localhost","https://localhost","capacitor://localhost","http://localhost:5173","http://localhost:8080"]'
     ports:
       - "8000:8000"
     volumes:
