@@ -1,7 +1,10 @@
 
 import json
 from datetime import UTC, datetime
+from functools import lru_cache
+from pathlib import Path
 
+from app.config import settings
 from app.indexing.python_parser import PythonParser
 from app.indexing.symbol_extractor import extract_symbols
 from app.ingestion.file_discovery import discover_files
@@ -23,6 +26,7 @@ def save_index(project_id: str, index_data: dict):
     )
 
     temporary_path.replace(index_path)
+    _load_index_cached.cache_clear()
 
 
 def load_index(project_id: str):
@@ -32,9 +36,15 @@ def load_index(project_id: str):
     if not index_path.exists():
         return None
 
-    return json.loads(
-        index_path.read_text(encoding="utf-8")
-    )
+    fingerprint = (index_path.stat().st_mtime_ns, index_path.stat().st_size)
+    return _load_index_cached(project_id, str(index_path), fingerprint)
+
+
+@lru_cache(maxsize=settings.artifact_cache_size)
+def _load_index_cached(project_id: str, path: str, fingerprint: tuple[int, int]):
+    """Cache immutable parsed artifacts and invalidate when their fingerprint changes."""
+    del project_id, fingerprint
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def index_repository(project_id: str):

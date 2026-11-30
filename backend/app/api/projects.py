@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import (
     APIRouter,
     File,
+    Header,
     HTTPException,
     Query,
     UploadFile,
@@ -13,17 +14,13 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.graph.graph_service import (
-    build_and_save_graph,
-    load_graph,
-)
+from app.graph.graph_service import load_graph
 from app.impact.change_impact_service import analyze_code_change
 from app.impact.impact_analyzer import analyze_symbol_impact
-from app.indexing.indexing_service import (
-    index_repository,
-    load_index,
-)
+from app.indexing.indexing_service import load_index
+from app.schemas.job import JobAccepted
 from app.schemas.project import GitImportRequest
+from app.services.jobs import enqueue
 from app.services.project_service import (
     get_project,
     get_working_copy,
@@ -163,8 +160,11 @@ def get_project_files(project_id: str):
     }
 
 
-@router.post("/{project_id}/index")
-def start_project_indexing(project_id: str):
+@router.post("/{project_id}/index", status_code=202, response_model=JobAccepted)
+def start_project_indexing(
+    project_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
 
     project = get_project(project_id)
 
@@ -174,21 +174,8 @@ def start_project_indexing(project_id: str):
             detail="Project not found"
         )
 
-    try:
-        result = index_repository(project_id)
-
-        return {
-            "project_id": project_id,
-            "status": "completed" if not result["errors"] else "partial",
-            "summary": result["summary"],
-            "errors": result["errors"]
-        }
-
-    except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
-        ) from error
+    job = enqueue(project_id, "index", {"project_id": project_id}, idempotency_key)
+    return {"job_id": job.id, "status_url": f"/api/v1/jobs/{job.id}"}
 
 
 @router.get("/{project_id}/index")
@@ -288,20 +275,15 @@ def get_project_file(project_id: str, path: str = Query(...)):
     }
 
 
-@router.post("/{project_id}/graph")
-def create_project_graph(project_id: str):
-    try:
-        # Confirm that this project exists.
-        get_project(project_id)
-
-        result = build_and_save_graph(project_id)
-        return result
-
-    except FileNotFoundError as error:
-        raise HTTPException(
-            status_code=404,
-            detail=str(error),
-        ) from error
+@router.post("/{project_id}/graph", status_code=202, response_model=JobAccepted)
+def create_project_graph(
+    project_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    if not get_project(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    job = enqueue(project_id, "graph", {"project_id": project_id}, idempotency_key)
+    return {"job_id": job.id, "status_url": f"/api/v1/jobs/{job.id}"}
 
 
 @router.get("/{project_id}/graph")

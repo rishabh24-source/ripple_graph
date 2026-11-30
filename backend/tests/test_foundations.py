@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import time
 import zipfile
 
 import pytest
@@ -105,7 +106,7 @@ def test_migration_upgrade_and_downgrade(tmp_path):
     command.downgrade(config, "base")
     command.upgrade(config, "head")
     assert set(inspect(migration_engine).get_table_names()) == {
-        "alembic_version", "projects", "index_runs", "analyses", "suggestions", "revisions"
+        "alembic_version", "projects", "index_runs", "analyses", "suggestions", "revisions", "jobs"
     }
     command.downgrade(config, "base")
     assert set(inspect(migration_engine).get_table_names()) == {"alembic_version"}
@@ -118,7 +119,7 @@ def test_readiness_and_existing_health(local_storage, monkeypatch):
     with TestClient(main.app) as client:
         application_tables = set(inspect(engine).get_table_names()) - {"alembic_version"}
         assert application_tables == {
-            "projects", "index_runs", "analyses", "suggestions", "revisions"
+            "projects", "index_runs", "analyses", "suggestions", "revisions", "jobs"
         }
         response = client.get("/api/v1/health/ready")
         assert response.status_code == 200
@@ -154,8 +155,14 @@ def test_project_upload_and_index_persist_across_startups(local_storage):
         assert not (repositories / project["id"] / "project.json").exists()
 
         response = client.post(f"/api/v1/projects/{project['id']}/index")
-        assert response.status_code == 200, response.text
-        assert response.json()["status"] == "completed"
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        for _ in range(200):
+            job = client.get(f"/api/v1/jobs/{job_id}").json()
+            if job["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        assert job["status"] == "succeeded", job
 
     with TestClient(main.app) as client:
         (listed,) = client.get("/api/v1/projects").json()
@@ -167,6 +174,60 @@ def test_project_upload_and_index_persist_across_startups(local_storage):
         assert details == {
             key: value for key, value in listed.items() if key != "repository_path"
         }
+
+
+def test_job_api_idempotency_listing_and_cancellation(local_storage, monkeypatch):
+    monkeypatch.setattr(settings, "worker_mode", "external")
+    contents = io.BytesIO()
+    with zipfile.ZipFile(contents, "w") as archive:
+        archive.writestr("example.py", "pass\n")
+    with TestClient(main.app) as client:
+        project = client.post(
+            "/api/v1/projects/upload",
+            files={"file": ("example.zip", contents.getvalue(), "application/zip")},
+        ).json()
+        endpoint = f"/api/v1/projects/{project['id']}/index"
+        first = client.post(endpoint, headers={"Idempotency-Key": "browser-retry"})
+        second = client.post(endpoint, headers={"Idempotency-Key": "browser-retry"})
+        assert first.status_code == second.status_code == 202
+        assert first.json() == second.json()
+        job_id = first.json()["job_id"]
+        listed = client.get(f"/api/v1/projects/{project['id']}/jobs")
+        assert [item["id"] for item in listed.json()] == [job_id]
+        cancelled = client.post(f"/api/v1/jobs/{job_id}/cancel")
+        assert cancelled.json()["status"] == "cancelled"
+
+
+def test_health_stays_responsive_while_large_repository_indexes(local_storage):
+    contents = io.BytesIO()
+    with zipfile.ZipFile(contents, "w") as archive:
+        for number in range(2_000):
+            archive.writestr(f"package/module_{number:04d}.py", f"def value_{number}():\n    return {number}\n")
+    with TestClient(main.app) as client:
+        project = client.post(
+            "/api/v1/projects/upload",
+            files={"file": ("large.zip", contents.getvalue(), "application/zip")},
+        ).json()
+        accepted = client.post(f"/api/v1/projects/{project['id']}/index")
+        assert accepted.status_code == 202
+        job_id = accepted.json()["job_id"]
+        durations = []
+        job = {"status": "queued"}
+        for _ in range(100):
+            started = time.perf_counter()
+            assert client.get("/api/v1/health").status_code == 200
+            durations.append(time.perf_counter() - started)
+            job = client.get(f"/api/v1/jobs/{job_id}").json()
+            if job["status"] in {"succeeded", "failed"} and len(durations) >= 20:
+                break
+            time.sleep(0.005)
+        deadline = time.monotonic() + 60
+        while job["status"] not in {"succeeded", "failed"} and time.monotonic() < deadline:
+            time.sleep(0.05)
+            job = client.get(f"/api/v1/jobs/{job_id}").json()
+        assert job["status"] == "succeeded", job
+        p95 = sorted(durations)[max(0, int(len(durations) * 0.95) - 1)]
+        assert p95 < 0.2, f"health p95 was {p95:.3f}s"
 
 
 def test_legacy_metadata_is_imported_once(local_storage):
@@ -298,8 +359,13 @@ def test_zip_working_tree_tracks_changes_and_previews_current_text(local_storage
         assert client.get(f"{endpoint}/file", params={"path": "src/remove.py"}).status_code == 404
         assert source.read_bytes() == b"print('original')\n"
 
-        result = client.post(f"{endpoint}/index").json()
-        assert result["summary"]["indexed_files"] == 1
+        accepted = client.post(f"{endpoint}/index").json()
+        for _ in range(200):
+            result = client.get(accepted["status_url"]).json()
+            if result["status"] in {"succeeded", "failed"}:
+                break
+            time.sleep(0.01)
+        assert result["result_ref"]["summary"]["indexed_files"] == 1
 
     with TestClient(main.app) as client:
         assert client.get(f"{endpoint}/tree").json() == tree.json()

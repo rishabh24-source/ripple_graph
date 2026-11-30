@@ -1,15 +1,48 @@
 
 import json
+from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
 import networkx as nx
 from networkx.readwrite import json_graph
 
+from app.config import settings
 from app.graph.graph_builder import build_dependency_graph
 from app.storage.layout import get_storage_layout
 
 
-def save_graph(project_id: str, graph: nx.DiGraph) -> Path:
+class GraphStore(Protocol):
+    """Persistence boundary allowing JSON storage to be replaced without API changes."""
+    def save(self, project_id: str, graph: nx.DiGraph) -> Path: ...
+    def load(self, project_id: str) -> nx.DiGraph: ...
+
+
+class JsonGraphStore:
+    def save(self, project_id: str, graph: nx.DiGraph) -> Path:
+        return _save_json_graph(project_id, graph)
+
+    def load(self, project_id: str) -> nx.DiGraph:
+        graph_path = get_storage_layout().existing_graph(project_id)
+        if not graph_path.exists():
+            raise FileNotFoundError("Dependency graph has not been built yet.")
+        stat = graph_path.stat()
+        return _load_graph_cached(project_id, str(graph_path), (stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=settings.artifact_cache_size)
+def _load_graph_cached(
+    project_id: str, path: str, fingerprint: tuple[int, int]
+) -> nx.DiGraph:
+    del project_id, fingerprint
+    with Path(path).open("r", encoding="utf-8") as file:
+        return json_graph.node_link_graph(json.load(file), directed=True)
+
+
+GRAPH_STORE: GraphStore = JsonGraphStore()
+
+
+def _save_json_graph(project_id: str, graph: nx.DiGraph) -> Path:
     graph_path = get_storage_layout().graph(project_id)
     graph_dir = graph_path.parent
     graph_dir.mkdir(parents=True, exist_ok=True)
@@ -22,20 +55,17 @@ def save_graph(project_id: str, graph: nx.DiGraph) -> Path:
         json.dump(graph_data, file, indent=2)
 
     temporary_path.replace(graph_path)
+    _load_graph_cached.cache_clear()
 
     return graph_path
 
 
 def load_graph(project_id: str) -> nx.DiGraph:
-    graph_path = get_storage_layout().existing_graph(project_id)
+    return GRAPH_STORE.load(project_id)
 
-    if not graph_path.exists():
-        raise FileNotFoundError("Dependency graph has not been built yet.")
 
-    with graph_path.open("r", encoding="utf-8") as file:
-        graph_data = json.load(file)
-
-    return json_graph.node_link_graph(graph_data, directed=True)
+def save_graph(project_id: str, graph: nx.DiGraph) -> Path:
+    return GRAPH_STORE.save(project_id, graph)
 
 
 def build_and_save_graph(project_id: str) -> dict:

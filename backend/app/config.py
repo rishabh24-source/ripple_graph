@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     max_upload_mb: int = Field(default=100, gt=0)
     max_edit_mb: int = Field(default=1, gt=0)
     worker_mode: Literal["inline", "external"] = "inline"
+    worker_poll_interval_seconds: float = Field(default=0.25, gt=0)
+    worker_lease_seconds: int = Field(default=30, ge=1)
+    worker_heartbeat_seconds: int = Field(default=5, ge=1)
+    worker_retry_backoff_seconds: int = Field(default=1, ge=0)
+    artifact_cache_size: int = Field(default=8, ge=1)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_json: bool = False
     public_base_url: AnyHttpUrl = "http://localhost:8000"
