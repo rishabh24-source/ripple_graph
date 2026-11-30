@@ -1,5 +1,4 @@
 
-import shutil
 import uuid
 
 from pydantic import BaseModel, Field
@@ -23,6 +22,7 @@ from fastapi import (
 )
 
 from fastapi import Query
+from starlette.concurrency import run_in_threadpool
 
 from app.indexing.indexing_service import (
     index_repository,
@@ -30,16 +30,17 @@ from app.indexing.indexing_service import (
 )
 
 from app.schemas.project import GitImportRequest
-from app.services import project_service
+from app.config import settings
 from app.services.project_service import (
     get_project,
+    get_working_copy,
     list_projects,
     import_git,
     import_zip,
-    REPOSITORY_ROOT,
     UPLOAD_ROOT,
     initialise_storage,
 )
+from app.services.working_copy import preview_file, project_tree
 
 class AnalyzeDiffRequest(BaseModel):
     diff: str = Field(min_length=1)
@@ -49,9 +50,6 @@ router = APIRouter(
     prefix="/api/v1/projects",
     tags=["Projects"]
 )
-
-MAX_UPLOAD_SIZE = 100 * 1024 * 1024
-
 
 @router.post("/upload")
 async def upload_project(file: UploadFile = File(...)):
@@ -79,10 +77,10 @@ async def upload_project(file: UploadFile = File(...)):
 
                 size += len(chunk)
 
-                if size > MAX_UPLOAD_SIZE:
+                if size > settings.max_upload_bytes:
                     raise HTTPException(
                         status_code=413,
-                        detail="Upload exceeds 100 MB limit"
+                        detail=f"Upload exceeds {settings.max_upload_mb} MB limit"
                     )
 
                 output.write(chunk)
@@ -93,7 +91,7 @@ async def upload_project(file: UploadFile = File(...)):
                 detail="Invalid ZIP archive"
             )
 
-        project = import_zip(temporary_path)
+        project = await run_in_threadpool(import_zip, temporary_path)
 
         return project
 
@@ -162,8 +160,6 @@ def get_project_files(project_id: str):
             status_code=404,
             detail="Project not found"
         )
-
-    root = Path(project["repository_path"]).resolve()
 
     files = project["statistics"]["python_files"]
 
@@ -259,49 +255,37 @@ def get_project_symbols(
     }
 
 
-@router.get("/{project_id}/file")
-def get_project_file(
-    project_id: str,
-    path: str = Query(...)
-):
-
+def working_copy_for(project_id: str) -> Path:
     project = get_project(project_id)
-
     if not project:
-        raise HTTPException(
-            status_code=404,
-            detail="Project not found"
-        )
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        return get_working_copy(project)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail="Working copy is unavailable") from error
 
-    root = Path(
-        project["repository_path"]
-    ).resolve()
 
-    file_path = (root / path).resolve()
+@router.get("/{project_id}/tree")
+def get_project_tree(project_id: str):
+    root = working_copy_for(project_id)
+    try:
+        return {"project_id": project_id, "tree": project_tree(root)}
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail="Unable to read the working tree") from error
 
-    if not file_path.is_relative_to(root):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid file path"
-        )
 
-    if not file_path.is_file() or file_path.suffix.lower() != ".py":
-        raise HTTPException(
-            status_code=404,
-            detail="Python file not found"
-        )
+@router.get("/{project_id}/file")
+def get_project_file(project_id: str, path: str = Query(...)):
+    root = working_copy_for(project_id)
 
     try:
-        from tokenize import open as open_python_file
-
-        with open_python_file(str(file_path)) as source:
-            content = source.read()
-
-    except (OSError, UnicodeError) as error:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unable to read file: {error}"
-        )
+        content = preview_file(root, path)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except OverflowError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
+    except (ValueError, OSError, SyntaxError, RuntimeError) as error:
+        raise HTTPException(status_code=400, detail=f"Unable to read file: {error}") from error
 
     return {
         "path": path,

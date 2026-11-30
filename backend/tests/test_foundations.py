@@ -1,0 +1,279 @@
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import sessionmaker
+
+from app import main
+from app.api import projects
+from app.config import Settings, settings
+from app.database import database
+from app.indexing import indexing_service
+from app.services import project_service
+from app.services.working_copy import BASELINE_REF, MAX_PREVIEW_BYTES, run_git
+
+
+@pytest.fixture
+def local_storage(tmp_path, monkeypatch):
+    engine = database.create_database_engine(f"sqlite:///{(tmp_path / 'projects.db').as_posix()}")
+    repositories = tmp_path / "repositories"
+    uploads = tmp_path / "uploads"
+
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(project_service, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(project_service, "REPOSITORY_ROOT", repositories)
+    monkeypatch.setattr(project_service, "UPLOAD_ROOT", uploads)
+    monkeypatch.setattr(projects, "UPLOAD_ROOT", uploads)
+    monkeypatch.setattr(indexing_service, "INDEX_ROOT", tmp_path / "indexes")
+
+    yield engine, repositories
+    engine.dispose()
+
+
+def test_settings_load_env_file(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(
+        'CORS_ORIGINS=["https://ui.example.test"]\n'
+        "MAX_UPLOAD_MB=2\n"
+        "LLM_PROVIDER=example\n"
+        "LLM_API_KEY=secret\n"
+        "EMBEDDING_MODEL=example-model\n",
+        encoding="utf-8",
+    )
+    configured = Settings(_env_file=env)
+    assert configured.cors_origins == ["https://ui.example.test"]
+    assert configured.max_upload_bytes == 2 * 1024 * 1024
+    assert configured.llm_provider == "example"
+    assert configured.llm_api_key.get_secret_value() == "secret"
+    assert configured.embedding_model == "example-model"
+
+
+def test_readiness_and_existing_health(local_storage, monkeypatch):
+    engine, _ = local_storage
+    with TestClient(main.app) as client:
+        assert set(inspect(engine).get_table_names()) == {
+            "projects", "index_runs", "analyses", "suggestions"
+        }
+        response = client.get("/api/v1/health/ready")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ready"}
+
+        def unavailable():
+            raise OperationalError(None, None, RuntimeError("database offline"))
+
+        monkeypatch.setattr(engine, "connect", unavailable)
+        response = client.get("/api/v1/health/ready")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Database unavailable"}
+        assert client.get("/api/v1/health").json() == {
+            "status": "healthy", "service": "RippleGraph Backend"
+        }
+
+
+def test_project_upload_and_index_persist_across_startups(local_storage):
+    _, repositories = local_storage
+    contents = io.BytesIO()
+    with zipfile.ZipFile(contents, "w") as archive:
+        archive.writestr("example.py", "def example():\n    return 1\n")
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/v1/projects/upload",
+            files={"file": ("example.zip", contents.getvalue(), "application/zip")},
+        )
+        assert response.status_code == 200, response.text
+        project = response.json()
+        assert project["indexing_status"] == "pending"
+        assert "indexed_at" not in project
+        assert not (repositories / project["id"] / "project.json").exists()
+
+        response = client.post(f"/api/v1/projects/{project['id']}/index")
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "completed"
+
+    with TestClient(main.app) as client:
+        (listed,) = client.get("/api/v1/projects").json()
+        assert listed["id"] == project["id"]
+        assert listed["indexing_status"] == "completed"
+        assert listed["index_summary"]["total_symbols"] == 1
+        assert listed["indexed_at"]
+        details = client.get(f"/api/v1/projects/{project['id']}").json()
+        assert details == {
+            key: value for key, value in listed.items() if key != "repository_path"
+        }
+
+
+def test_legacy_metadata_is_imported_once(local_storage):
+    _, repositories = local_storage
+    legacy_dir = repositories / "legacy-id"
+    legacy_dir.mkdir(parents=True)
+    source = legacy_dir / "extracted"
+    source.mkdir()
+    (source / "legacy.py").write_bytes(b"pass\n")
+    metadata = {
+        "id": legacy_dir.name,
+        "name": "legacy",
+        "source": "zip",
+        "language": "python",
+        "project_type": "python",
+        "status": "imported",
+        "indexing_status": "completed",
+        "repository_path": str(source),
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "statistics": {},
+        "indexed_at": "2026-01-02T00:00:00+00:00",
+        "index_summary": {"total_symbols": 2},
+    }
+    legacy_path = legacy_dir / "project.json"
+    legacy_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with TestClient(main.app) as client:
+        assert client.get("/api/v1/projects").json() == [metadata]
+        assert not (legacy_dir / "working").exists()
+        preview = client.get("/api/v1/projects/legacy-id/file", params={"path": "legacy.py"})
+        assert preview.json()["content"] == "pass\n"
+        assert run_git(legacy_dir / "working", "rev-parse", BASELINE_REF)
+        updated = {**metadata, "name": "updated"}
+        project_service.save_metadata(updated)
+
+    with TestClient(main.app) as client:
+        assert client.get("/api/v1/projects").json() == [updated]
+        assert json.loads(legacy_path.read_text(encoding="utf-8")) == metadata
+
+
+def test_upload_limit_comes_from_settings(local_storage, monkeypatch):
+    monkeypatch.setattr(settings, "max_upload_mb", 1)
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/v1/projects/upload",
+            files={"file": ("example.zip", b"x" * (1024 * 1024 + 1), "application/zip")},
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Upload exceeds 1 MB limit"}
+
+
+def test_git_import_rejects_loopback_and_cleans_up(local_storage):
+    _, repositories = local_storage
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/v1/projects/git",
+            json={"repository_url": "https://127.0.0.1/example.git"},
+        )
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "Git repository host must resolve only to public IP addresses"
+        }
+        assert client.get("/api/v1/projects").json() == []
+
+    assert not list(repositories.iterdir())
+
+
+def test_zip_working_tree_tracks_changes_and_previews_current_text(local_storage):
+    _, repositories = local_storage
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as archive:
+        archive.writestr("wrapper/src/a.py", "print('original')\n")
+        archive.writestr("wrapper/src/remove.py", "pass\n")
+        archive.writestr("wrapper/.gitignore", "README.md\n")
+        archive.writestr("wrapper/README.md", "# Baseline\n")
+        archive.writestr("wrapper/node_modules/hidden.js", "")
+        archive.writestr("wrapper/.venv/hidden.py", "")
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/v1/projects/upload",
+            files={"file": ("example.zip", content.getvalue(), "application/zip")},
+        )
+        assert response.status_code == 200, response.text
+        project = response.json()
+        project_id = project["id"]
+        endpoint = f"/api/v1/projects/{project_id}"
+        working = repositories / project_id / "working"
+        assert run_git(working, "log", "-1", "--format=%s").strip() == b"baseline"
+        baseline = run_git(working, "rev-parse", BASELINE_REF)
+        assert baseline == run_git(working, "rev-parse", "HEAD")
+        assert b"README.md" in run_git(working, "ls-tree", "--name-only", BASELINE_REF)
+        assert not (working / "node_modules").exists()
+        assert not (working / ".venv").exists()
+
+        source = repositories / project_id / "extracted" / "wrapper" / "src" / "a.py"
+        assert source.read_bytes() == b"print('original')\n"
+        edited = "print('working copy')\n"
+        (working / "src" / "a.py").write_bytes(edited.encode())
+        (working / "src" / "remove.py").unlink()
+        (working / "src" / "new file.ts").write_bytes(b"const answer = 42;")
+        (working / "node_modules").mkdir()
+        (working / "node_modules" / "local.js").touch()
+        (working / "large.txt").write_bytes(b"x" * (MAX_PREVIEW_BYTES + 1))
+        (working / "binary.dat").write_bytes(b"\0\x01")
+
+        tree = client.get(f"{endpoint}/tree")
+        assert tree.status_code == 200, tree.text
+        assert tree.json()["project_id"] == project_id
+        nodes = tree.json()["tree"]
+        assert {node["name"] for node in nodes}.isdisjoint({".git", "node_modules", ".venv"})
+        src = nodes[0]
+        assert src["type"] == "directory" and src["path"] == "src"
+        assert [(item["path"], item["git_status"]) for item in src["children"]] == [
+            ("src/a.py", "M"), ("src/new file.ts", "A"), ("src/remove.py", "D")
+        ]
+        assert src["children"][1]["language"] == "typescript"
+        assert src["children"][0]["size"] == len(edited)
+        assert src["children"][2]["size"] is None
+
+        response = client.get(f"{endpoint}/file", params={"path": "src/a.py"})
+        assert response.json() == {"path": "src/a.py", "content": edited, "line_count": 1}
+        assert client.get(f"{endpoint}/file", params={"path": "README.md"}).json()["content"] == "# Baseline\n"
+        for path in ("../extracted/wrapper/src/a.py", ".git/HEAD", "node_modules/local.js"):
+            assert client.get(f"{endpoint}/file", params={"path": path}).status_code == 400
+        assert client.get(f"{endpoint}/file", params={"path": "large.txt"}).status_code == 413
+        assert client.get(f"{endpoint}/file", params={"path": "binary.dat"}).status_code == 400
+        assert client.get(f"{endpoint}/file", params={"path": "src/remove.py"}).status_code == 404
+        assert source.read_bytes() == b"print('original')\n"
+
+        result = client.post(f"{endpoint}/index").json()
+        assert result["summary"]["indexed_files"] == 1
+
+    with TestClient(main.app) as client:
+        assert client.get(f"{endpoint}/tree").json() == tree.json()
+        assert run_git(working, "rev-parse", BASELINE_REF) == baseline
+
+
+def test_git_import_records_cloned_head(local_storage, tmp_path, monkeypatch):
+    _, repositories = local_storage
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    (upstream / "module.py").write_bytes(b"pass\n")
+    run_git(upstream, "init", "--template=")
+    run_git(upstream, "add", "module.py")
+    run_git(
+        upstream, "-c", "user.name=Test", "-c", "user.email=test@example.test",
+        "commit", "-m", "upstream commit",
+    )
+    head = run_git(upstream, "rev-parse", "HEAD")
+
+    def clone(_, destination):
+        run_git(destination.parent, "clone", "--depth=1", upstream.as_uri(), str(destination))
+
+    monkeypatch.setattr(project_service, "clone_repository", clone)
+    with TestClient(main.app) as client:
+        result = client.post(
+            "/api/v1/projects/git",
+            json={"repository_url": "https://repo.example.test/upstream.git"},
+        )
+        assert result.status_code == 200, result.text
+        project_id = result.json()["id"]
+        working = repositories / project_id / "working"
+        assert run_git(working, "rev-parse", BASELINE_REF) == head
+        assert run_git(working, "rev-parse", "HEAD") == head
+        tree = client.get(f"/api/v1/projects/{project_id}/tree").json()["tree"]
+        assert tree == [
+            {"name": "module.py", "path": "module.py", "type": "file",
+             "language": "python", "size": 5, "git_status": None},
+        ]

@@ -175,12 +175,24 @@
   padding: 0 7px;
 }
 
+.file-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-tree .file-tree {
+  margin-left: 12px;
+  padding-left: 4px;
+  border-left: 1px solid #263247;
+}
+
 .file-item {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 9px 8px;
+  padding: 7px 8px;
   color: #9ba9be;
   background: transparent;
   border: none;
@@ -190,11 +202,42 @@
   cursor: pointer;
 }
 
-.file-item span {
+.file-item .file-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.folder-chevron.open {
+  transform: rotate(90deg);
+}
+
+.git-status {
+  flex-shrink: 0;
+  margin-left: auto;
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.git-status-M { color: #f3ce83; background: #382e1c; }
+.git-status-A { color: #80e0aa; background: #173528; }
+.git-status-D { color: #ffa7b9; background: #422333; }
+
+.tree-refresh {
+  display: grid;
+  place-items: center;
+  padding: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tree-refresh:hover { background: #19283e; }
+.tree-refresh:disabled { cursor: wait; }
 
 .file-item svg {
   flex-shrink: 0;
@@ -240,6 +283,19 @@
 
 .editor-tab svg {
   color: #80aaff;
+}
+
+.editor-tab span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-tab small {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: #8997ad;
 }
 
 .code-workspace > section {

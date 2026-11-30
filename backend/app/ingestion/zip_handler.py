@@ -4,8 +4,9 @@ import zipfile
 
 from pathlib import Path
 
+from app.config import settings
 
-MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
+
 MAX_EXTRACTED_SIZE = 500 * 1024 * 1024
 MAX_FILES = 10000
 MAX_SINGLE_FILE_SIZE = 100 * 1024 * 1024
@@ -21,8 +22,8 @@ def extract_zip(archive_path: Path, destination: Path) -> Path:
     archive_path = archive_path.resolve()
     destination = destination.resolve()
 
-    if archive_path.stat().st_size > MAX_ARCHIVE_SIZE:
-        raise ValueError("ZIP archive exceeds 100 MB limit")
+    if archive_path.stat().st_size > settings.max_upload_bytes:
+        raise ValueError(f"ZIP archive exceeds {settings.max_upload_mb} MB limit")
 
     destination.mkdir(parents=True, exist_ok=True)
 

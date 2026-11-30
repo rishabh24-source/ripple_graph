@@ -83,6 +83,35 @@ export interface ProjectFile {
     size: number;
 }
 
+interface TreeFile extends ProjectFile {
+    type: "file";
+    language: string;
+    size: number;
+    git_status: "M" | "A" | null;
+}
+
+interface DeletedTreeFile extends Omit<TreeFile, "size" | "git_status"> {
+    size: null;
+    git_status: "D";
+}
+
+export type ProjectTreeFile = TreeFile | DeletedTreeFile;
+
+export type ProjectTreeNode = ProjectTreeFile | {
+    type: "directory";
+    path: string;
+    name: string;
+    children: ProjectTreeNode[];
+};
+
+export async function getProjectTree(id: string): Promise<{
+    project_id: string;
+    tree: ProjectTreeNode[];
+}> {
+    const response = await fetch(`${API_BASE}/projects/${id}/tree`, { cache: "no-store" });
+    return handleResponse(response);
+}
+
 export interface Symbol {
     symbol_id: string;
     name: string;
@@ -149,12 +178,13 @@ export async function getProjectSymbols(
 export async function getFileContent(
     id: string,
     path: string
-) {
+): Promise<{ path: string; content: string; line_count: number }> {
 
     const params = new URLSearchParams({ path });
 
     const response = await fetch(
-        `${API_BASE}/projects/${id}/file?${params.toString()}`
+        `${API_BASE}/projects/${id}/file?${params.toString()}`,
+        { cache: "no-store" }
     );
 
     return handleResponse(response);

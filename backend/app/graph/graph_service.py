@@ -5,11 +5,8 @@ from pathlib import Path
 import networkx as nx
 from networkx.readwrite import json_graph
 
-from app.services.project_service import PROJECT_ROOT
+from app.indexing.indexing_service import INDEX_ROOT
 from app.graph.graph_builder import build_dependency_graph
-
-
-INDEX_ROOT = PROJECT_ROOT / "storage" / "indexes"
 
 
 def save_graph(project_id: str, graph: nx.DiGraph) -> Path:

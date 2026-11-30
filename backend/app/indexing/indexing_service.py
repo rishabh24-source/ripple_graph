@@ -2,11 +2,11 @@
 import json
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 from app.services.project_service import (
-    PROJECT_ROOT,
+    STORAGE_ROOT,
     get_project,
+    get_working_copy,
     save_metadata,
 )
 
@@ -16,7 +16,7 @@ from app.indexing.python_parser import PythonParser
 from app.indexing.symbol_extractor import extract_symbols
 
 
-INDEX_ROOT = PROJECT_ROOT / "storage" / "indexes"
+INDEX_ROOT = STORAGE_ROOT / "indexes"
 
 
 def save_index(project_id: str, index_data: dict):
@@ -54,12 +54,10 @@ def index_repository(project_id: str):
     if not project:
         raise ValueError("Project not found")
 
-    repository_root = Path(
-        project["repository_path"]
-    ).resolve()
-
-    if not repository_root.is_dir():
-        raise ValueError("Repository directory is unavailable")
+    try:
+        repository_root = get_working_copy(project)
+    except OSError as error:
+        raise ValueError("Repository directory is unavailable") from error
 
     inventory = discover_files(repository_root)
 

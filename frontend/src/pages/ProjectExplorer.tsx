@@ -1,7 +1,7 @@
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import Editor from "@monaco-editor/react";
+import Editor, { type OnMount } from "@monaco-editor/react";
 
 import {
   ArrowLeft,
@@ -21,135 +21,195 @@ import {
 
 import {
   getProject,
-  getProjectFiles,
+  getProjectTree,
   getFileContent,
   getProjectSymbols,
   indexProject,
   getIndexStatus,
   buildGraph,
+  getGraphData,
+  type IndexSummary,
   type Project,
-  type ProjectFile,
+  type ProjectTreeFile,
+  type ProjectTreeNode,
   type Symbol,
 } from "../services/api";
 
 import "./ProjectExplorer.css";
 
+const statusLabels = { M: "Modified", A: "Added", D: "Deleted" };
+
+function filterTree(nodes: ProjectTreeNode[], query: string): ProjectTreeNode[] {
+  if (!query) return nodes;
+  return nodes.flatMap((node): ProjectTreeNode[] => {
+    if (node.path.toLowerCase().includes(query)) return [node];
+    if (node.type === "file") return [];
+    const children = filterTree(node.children, query);
+    return children.length ? [{ ...node, children }] : [];
+  });
+}
+
+function treeFiles(nodes: ProjectTreeNode[]): ProjectTreeFile[] {
+  return nodes.flatMap((node) => node.type === "file" ? [node] : treeFiles(node.children));
+}
+
+interface FileTreeProps {
+  nodes: ProjectTreeNode[];
+  expanded: ReadonlySet<string>;
+  searching: boolean;
+  selectedPath: string | undefined;
+  onToggle: (path: string) => void;
+  onSelect: (file: ProjectTreeFile) => void;
+}
+
+function FileTree({ nodes, expanded, searching, selectedPath, onToggle, onSelect }: FileTreeProps) {
+  return (
+    <ul className="file-tree">
+      {nodes.map((node) => {
+        if (node.type === "directory") {
+          const open = searching || expanded.has(node.path);
+          return (
+            <li key={`directory:${node.path}`}>
+              <button
+                className="file-item"
+                aria-expanded={open}
+                onClick={() => !searching && onToggle(node.path)}
+                title={node.path}
+              >
+                <ChevronRight size={12} className={open ? "folder-chevron open" : "folder-chevron"} />
+                {open ? <FolderOpen size={15} /> : <Folder size={15} />}
+                <span className="file-name">{node.name}</span>
+              </button>
+              {open && (
+                <FileTree
+                  nodes={node.children}
+                  expanded={expanded}
+                  searching={searching}
+                  selectedPath={selectedPath}
+                  onToggle={onToggle}
+                  onSelect={onSelect}
+                />
+              )}
+            </li>
+          );
+        }
+
+        return (
+          <li key={`file:${node.path}`}>
+            <button
+              className={`file-item ${selectedPath === node.path ? "selected" : ""}`}
+              aria-current={selectedPath === node.path ? "true" : undefined}
+              onClick={() => onSelect(node)}
+              title={node.size === null ? node.path : `${node.path} · ${node.size} bytes`}
+            >
+              <FileCode2 size={15} />
+              <span className="file-name">{node.name}</span>
+              {node.git_status && (
+                <span
+                  className={`git-status git-status-${node.git_status}`}
+                  aria-label={statusLabels[node.git_status]}
+                  title={statusLabels[node.git_status]}
+                >
+                  {node.git_status}
+                </span>
+              )}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 
 function ProjectExplorer() {
-
   const { projectId } = useParams();
+  return projectId ? <ProjectWorkspace key={projectId} projectId={projectId} /> : null;
+}
+
+function ProjectWorkspace({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
 
   const [project, setProject] = useState<Project | null>(null);
-  const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [tree, setTree] = useState<ProjectTreeNode[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [symbols, setSymbols] = useState<Symbol[]>([]);
 
-  const [selectedFile, setSelectedFile] = useState("");
-  const [selectedContent, setSelectedContent] = useState("");
+  const [selectedFile, setSelectedFile] = useState<ProjectTreeFile | null>(null);
+  const [selectedContent, setSelectedContent] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [refreshingTree, setRefreshingTree] = useState(false);
 
   const [indexStatus, setIndexStatus] = useState("pending");
-  const [indexSummary, setIndexSummary] = useState<any>(null);
+  const [indexSummary, setIndexSummary] = useState<IndexSummary | null>(null);
 
   const [graphBuilt, setGraphBuilt] = useState(false);
-  const [indexStep, setIndexStep] = useState(""); // "indexing" | "building" | ""
+  const [indexStep, setIndexStep] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [indexing, setIndexing] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
 
-  const editorRef = useRef<any>(null);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const fileRequest = useRef(0);
 
-  async function loadProject() {
-
-    if (!projectId) return;
-
-    setLoading(true);
+  const selectFile = useCallback(async (file: ProjectTreeFile) => {
+    const request = ++fileRequest.current;
+    setSelectedFile(file);
+    setSelectedContent(null);
+    setSymbols([]);
     setError("");
+    setPreviewLoading(file.git_status !== "D");
+    if (file.git_status === "D") return;
 
     try {
-
-      const [projectData, fileData, statusData] =
-        await Promise.all([
-          getProject(projectId),
-          getProjectFiles(projectId),
-          getIndexStatus(projectId),
-        ]);
-
-      setProject(projectData);
-      setFiles(fileData.files);
-
-      setIndexStatus(statusData.indexing_status);
-      setIndexSummary(statusData.summary);
-
-      // Check whether a dependency graph has already been built
-      try {
-        const graphResp = await fetch(
-          `http://localhost:8000/api/v1/projects/${projectId}/graph`
-        );
-        if (graphResp.ok) setGraphBuilt(true);
-      } catch {
-        // no graph yet — that's fine
+      const [preview, structure] = await Promise.all([
+        getFileContent(projectId, file.path),
+        file.language === "python"
+          ? getProjectSymbols(projectId, file.path).catch(() => null)
+          : null,
+      ]);
+      if (request === fileRequest.current) {
+        setSelectedContent(preview.content);
+        setSymbols(structure?.symbols ?? []);
       }
-
-      if (fileData.files.length > 0) {
-        await selectFile(fileData.files[0].path);
-      }
-
     } catch (err) {
-
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load project"
-      );
-
+      if (request === fileRequest.current) {
+        setError(err instanceof Error ? err.message : "Unable to open file");
+      }
     } finally {
-      setLoading(false);
+      if (request === fileRequest.current) setPreviewLoading(false);
     }
-  }
+  }, [projectId]);
 
-  async function selectFile(path: string) {
-
-  if (!projectId) return;
-
-  setSelectedFile(path);
-  setError("");
-  setSymbols([]);
-
-  try {
-
-    const fileData = await getFileContent(projectId, path);
-
-    setSelectedContent(fileData.content);
-
+  async function refreshTree() {
+    const request = fileRequest.current;
+    setRefreshingTree(true);
+    setError("");
     try {
-      const symbolData = await getProjectSymbols(
-        projectId,
-        path
-      );
-
-      setSymbols(symbolData.symbols);
-
-    } catch {
-      // Repository may not have been indexed yet.
-      setSymbols([]);
+      const { tree: updated } = await getProjectTree(projectId);
+      setTree(updated);
+      if (selectedFile && request === fileRequest.current) {
+        const selected = treeFiles(updated).find((file) => file.path === selectedFile.path);
+        if (selected) {
+          await selectFile(selected);
+        } else {
+          setSelectedFile(null);
+          setSelectedContent(null);
+          setSymbols([]);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to refresh the tree");
+    } finally {
+      setRefreshingTree(false);
     }
-
-  } catch (err) {
-
-    setError(
-      err instanceof Error
-        ? err.message
-        : "Unable to open file"
-    );
   }
-}
 
   async function runIndexing() {
 
-    if (!projectId) return;
-
+    const request = fileRequest.current;
     setIndexing(true);
     setIndexStep("indexing");
     setError("");
@@ -166,13 +226,13 @@ function ProjectExplorer() {
       await buildGraph(projectId);
       setGraphBuilt(true);
 
-      if (selectedFile) {
+      if (selectedFile?.language === "python" && selectedFile.git_status !== "D") {
         const symbolData = await getProjectSymbols(
           projectId,
-          selectedFile
+          selectedFile.path
         );
 
-        setSymbols(symbolData.symbols);
+        if (request === fileRequest.current) setSymbols(symbolData.symbols);
       }
 
     } catch (err) {
@@ -190,8 +250,44 @@ function ProjectExplorer() {
   }
 
   useEffect(() => {
-    loadProject();
-  }, [projectId]);
+    let active = true;
+
+    async function loadProject() {
+      try {
+        const [projectData, { tree: projectTree }, statusData, hasGraph] = await Promise.all([
+          getProject(projectId),
+          getProjectTree(projectId),
+          getIndexStatus(projectId),
+          getGraphData(projectId).then(() => true, () => false),
+        ]);
+        if (!active) return;
+
+        setProject(projectData);
+        setTree(projectTree);
+        setIndexStatus(statusData.indexing_status);
+        setIndexSummary(statusData.summary);
+        setGraphBuilt(hasGraph);
+
+        const first = treeFiles(projectTree).find(
+          (file) => file.language === "python" && file.git_status !== "D"
+        );
+        if (first) {
+          const parents = first.path.split("/").slice(0, -1);
+          setExpanded(new Set(parents.map((_, index) => parents.slice(0, index + 1).join("/"))));
+          void selectFile(first);
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : "Unable to load project");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    void loadProject();
+    return () => {
+      active = false;
+    };
+  }, [projectId, selectFile]);
 
   function jumpToSymbol(symbol: Symbol) {
 
@@ -207,9 +303,18 @@ function ProjectExplorer() {
     editorRef.current?.focus();
   }
 
-  const filteredFiles = files.filter((file) =>
-    file.path.toLowerCase().includes(search.toLowerCase())
-  );
+  function toggleFolder(path: string) {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
+
+  const query = search.trim().toLowerCase();
+  const filteredTree = filterTree(tree, query);
+  const fileCount = treeFiles(tree).length;
 
   if (loading) {
 
@@ -253,7 +358,7 @@ function ProjectExplorer() {
           <Code2 size={18} />
           <strong>{project.name}</strong>
           <span>/</span>
-          <span>{selectedFile || "Repository"}</span>
+          <span>{selectedFile?.path || "Repository"}</span>
         </div>
 
         <div className="explorer-top-actions">
@@ -326,7 +431,15 @@ function ProjectExplorer() {
 
           <div className="panel-heading">
             <span>EXPLORER</span>
-            <FolderOpen size={15} />
+            <button
+              className="tree-refresh"
+              aria-label="Refresh file tree"
+              title="Refresh file tree"
+              onClick={refreshTree}
+              disabled={refreshingTree}
+            >
+              <RefreshCw size={15} className={refreshingTree ? "spin" : undefined} />
+            </button>
           </div>
 
           <div className="repository-info">
@@ -343,39 +456,29 @@ function ProjectExplorer() {
                 setSearch(event.target.value)
               }
               placeholder="Search files..."
+              aria-label="Search files"
             />
           </div>
 
           <div className="file-list">
 
-            {filteredFiles.map((file) => (
-
-              <button
-                key={file.path}
-                className={
-                  selectedFile === file.path
-                    ? "file-item selected"
-                    : "file-item"
-                }
-                onClick={() => selectFile(file.path)}
-                title={file.path}
-              >
-
-                <FileCode2 size={15} />
-                <span>{file.path}</span>
-
-              </button>
-
-            ))}
-
-            {filteredFiles.length === 0 && (
-              <p className="no-files">No matching files</p>
+            {filteredTree.length ? (
+              <FileTree
+                nodes={filteredTree}
+                expanded={expanded}
+                searching={Boolean(query)}
+                selectedPath={selectedFile?.path}
+                onToggle={toggleFolder}
+                onSelect={selectFile}
+              />
+            ) : (
+              <p className="no-files">{query ? "No matching files" : "No files"}</p>
             )}
 
           </div>
 
           <div className="sidebar-file-count">
-            {files.length} Python files
+            {fileCount} {fileCount === 1 ? "file" : "files"}
           </div>
 
         </aside>
@@ -386,14 +489,17 @@ function ProjectExplorer() {
 
           <div className="editor-tab">
             <FileCode2 size={15} />
-            {selectedFile || "Select a file"}
+            <span>{selectedFile?.path || "Select a file"}</span>
+            {selectedFile && selectedFile.size !== null && (
+              <small>{selectedFile.size.toLocaleString()} bytes</small>
+            )}
           </div>
 
-          {selectedFile ? (
+          {selectedFile && selectedContent !== null ? (
 
             <Editor
               height="100%"
-              language="python"
+              language={selectedFile.language}
               theme="vs-dark"
               value={selectedContent}
               onMount={(editor) => {
@@ -418,7 +524,13 @@ function ProjectExplorer() {
 
             <div className="editor-empty">
               <Code2 size={35} />
-              <p>Select a Python file to view its source.</p>
+              <p>{previewLoading
+                ? "Loading file…"
+                : selectedFile?.git_status === "D"
+                  ? "This file was deleted from the working copy."
+                  : selectedFile
+                    ? "Preview unavailable."
+                    : "Select a file to view its contents."}</p>
             </div>
 
           )}

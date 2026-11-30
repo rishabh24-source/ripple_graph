@@ -1,0 +1,142 @@
+[rules block]
+Step 3 - editing and changes. Add PUT /projects/{id}/file (save content to
+the working copy, atomic write, size limit), DELETE /projects/{id}/file,
+POST /projects/{id}/file/revert, and GET /projects/{id}/changes which
+returns the unified diff of working copy vs baseline (git diff), the list
+of added/modified/deleted files, and per-file hunks. Add POST
+/projects/{id}/baseline/reset. Also support "compare against another
+upload": POST /projects/{id}/compare with a second zip, producing the same
+output. Frontend: make the Monaco editor editable with a Save button, a
+Changes panel, and the Monaco diff editor for each changed file.
+
+[rules block]
+Step 4 - impact engine v2. (1) Index the baseline as well as the working
+copy (store both). (2) Rewrite symbol_mapper to produce atomic changes:
+added, deleted, body_changed, signature_changed (compare parameters,
+defaults, decorators and return annotations from AST), and renamed
+(delete+add with high body similarity). Map deleted lines against the
+baseline index and edits outside any symbol to the module. (3) Add
+INHERITS edges from the 'bases' field and traverse CALLS, IMPORTS and
+INHERITS in impact_analyzer. (4) Implement indexing/test_discovery.py and
+return affected_tests with the reason and evidence. (5) Add an
+AnalysisConfig with switches: map_deleted_lines, map_module_level,
+use_inherits_edges, use_imports_edges, max_depth. Write tests for every
+change type and every switch.
+
+[rules block]
+Step 5 - required-edit detection. New module impact/breakage_detector.py.
+For each signature_changed or deleted symbol, inspect every call site in
+CALLS edges (the call_sites evidence) with the AST and classify it:
+BREAKS (argument count or keyword names incompatible with the new
+signature, or the callee no longer exists), NEEDS_REVIEW (compatible call
+but behaviour may change), or SAFE. For body_changed symbols, mark callers
+NEEDS_REVIEW. Return, per impacted item: severity, call-site file and line,
+and a machine-readable reason such as {"kind":"arity_mismatch",
+"expected":"(a, b)", "got":"1 argument"}. Add this to the analysis response
+and risk score. Tests must cover added parameter, removed parameter,
+renamed keyword, deleted function and body-only change.
+
+[rules block]
+Step 6 - impact UI. Wire ChangeAnalysis and DependencyGraph to the working
+copy: an "Analyze changes" button calls the analysis endpoint (no pasted
+diff). Show: changed symbols, a layered impact tree (reuse the existing
+Dagre/React Flow layout; color by BREAKS / NEEDS_REVIEW / SAFE, dashed
+style for tests), a ranked table with risk score and evidence, and
+affected tests. Clicking any item opens the file at that line in Monaco with
+the line highlighted. Add an export-as-Markdown button.
+
+[rules block]
+Step 7 - retrieval. Implement app/retrieval: chunk code by symbol (use the
+existing symbol line ranges), plus docstrings, README and config files as
+separate chunks. Chunk text = qualified name + signature + docstring + body.
+Embed with a configurable sentence-transformers model (local, no API key)
+and store in Chroma or FAISS per project and per revision. Re-embed only
+changed symbols on re-index. candidate_retriever.py: given the atomic
+changes, return candidates = graph-impacted symbols UNION top-k semantic
+neighbours of the changed code, each tagged source = "graph" | "semantic"
+| "both" with its score. Add an endpoint to inspect retrieval results.
+Add tests with a small fixture repo.
+
+[rules block]
+Step 8 - LLM suggestions. Implement app/llm with a provider interface
+(Anthropic, OpenAI, Ollama via config) and a no-key fallback that returns
+only the deterministic results. For each BREAKS/NEEDS_REVIEW item and each
+semantic candidate, build a prompt containing ONLY: the change (old and
+new code), the target symbol's code, the call-site evidence and the breakage
+reason. Request structured JSON (pydantic schema): {file, symbol,
+needs_change: bool, why, confidence, patch: unified diff}. Rules: the LLM
+may not introduce files or symbols outside the candidate list; semantic
+candidates are labelled low-confidence. Validate every patch: it must apply
+cleanly to the working copy and the result must pass ast.parse; otherwise
+discard it and record why. Redact secrets (key patterns) before sending
+code to a remote provider. Cache by content hash, enforce a token budget,
+and add POST /projects/{id}/suggestions (stream results) and
+GET for stored suggestions. Add tests with a mocked provider.
+
+[rules block]
+Step 9 - apply and verify. Frontend: show each suggestion with why,
+confidence, and a Monaco diff of the proposed patch; buttons Accept,
+Reject, Edit. Accept writes the patch into the working copy via the
+existing save endpoint, then re-runs analysis automatically and shows the
+remaining BREAKS count going down. Add an optional "Run affected tests"
+button: backend runs only T_aff with pytest inside a sandbox. Locally use a
+subprocess with timeout, no network where possible, memory limit, and a
+temp copy of the project. Mark clearly in code that production must use the
+isolated Kubernetes Job from Step 12, never the API process. Return
+pass/fail per test.
+
+[rules block]
+Step 10 - CLI and PR integration. Create `ripplegraph` CLI (python -m
+or entry point): analyze --repo . --base REF --head REF --format
+markdown|json, optional --llm. Add .github/workflows/ripplegraph.yml that
+runs on pull_request, posts or updates one PR comment, using minimal
+GITHUB_TOKEN permissions. Reuse report_generator.py for Markdown output.
+
+[rules block]
+Step 11 - evaluation. Write experiments/run_eval.py. Part 1, test
+selection: for N repos x M commits, run RippleGraph (all AnalysisConfig
+variants) and baselines (all tests, changed test files, file-level import
+closure, the old prototype); ground truth A = tests that execute changed
+functions (coverage.py contexts), ground truth B = tests failing under
+injected mutants. Part 2, "where else to change": for commits where
+history shows the author also edited other files in the same commit,
+compare the files RippleGraph/LLM suggest against the files actually
+co-changed (precision, recall), with graph-only, graph+semantic and
+graph+semantic+LLM variants; also record patch-applies rate and tests-pass
+rate. Run each configuration 3 times with different seeds, write CSVs
+and mean/std tables. Skip commits where the suite does not run and log why.
+
+[rules block]
+Step 12 - deploy. Add backend/Dockerfile (python slim, non-root),
+frontend/Dockerfile (multi-stage, nginx), docker-compose.yml (backend,
+frontend, postgres, vector store volume, optional ollama). Add k8s/
+with kustomize: namespace; backend and frontend Deployments and Services;
+Ingress; ConfigMap; Secret (LLM key, DB URL); PVC for project storage and
+vector store; HPA on backend CPU; readiness/liveness probes on
+/api/v1/health/ready; resource requests and limits; a NetworkPolicy
+that denies egress except DNS, the DB and the LLM provider; and a Job
+template for sandboxed test runs (non-root, readOnlyRootFilesystem,
+no service-account token, no network, CPU/memory limits, activeDeadlineSeconds).
+Give exact commands to deploy on kind and verify.
+
+[rules block]
+Step 13 - telemetry. Add structured JSON logs with request IDs;
+OpenTelemetry traces with spans around ingest, index, graph build, impact
+analysis, retrieval, LLM call, patch validation and test run; Prometheus
+/metrics with: request count and latency, index duration, graph nodes and
+edges, unresolved-call ratio, impacted entities, BREAKS count, retrieval
+latency, LLM tokens in/out, LLM latency, LLM cost estimate, cache hit
+rate, patch-validation failure rate, tests run and pass rate. Add k8s
+manifests for an OTel collector, Prometheus and Grafana with a
+provisioned dashboard. Document how to open it.
+
+[rules block]
+Step 14 - hardening. Add simple JWT auth with per-user project isolation,
+rate limiting on upload and LLM endpoints, upload size limits, a retention
+job that deletes old projects, and a documented warning in the UI that code
+is sent to the configured LLM provider (with an Ollama local option).
+Write a real README: what it does, architecture diagram, run locally, run
+on kubernetes, configuration, limitations. Add a seeded demo repo and a
+scripted demo that performs: upload, change a signature, analyze, accept
+patches, run tests.
+

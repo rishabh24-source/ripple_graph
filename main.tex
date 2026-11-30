@@ -1,0 +1,482 @@
+% ============================================================
+% RippleGraph research paper -- CSE 4011 template
+% Reported measurements are scoped to the local prototype.
+% Confirm student surnames, roll numbers, and supervisor before submission.
+% ============================================================
+\documentclass[12pt,onecolumn,draftclsnofoot]{IEEEtran}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{times,graphicx,amsmath,booktabs,cite,url}
+\usepackage[ruled,linesnumbered]{algorithm2e}
+\usepackage{xcolor,array,multirow}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning,fit,backgrounds,calc}
+
+\begin{document}
+
+\title{RippleGraph: Graph-Based Change Impact Analysis and Test Selection for Python}
+
+\author{Yakoob, Prakhar, and Rishabh\\
+School of Engineering \& Technology, BML Munjal University}
+\maketitle
+
+\begin{abstract}
+Running a full test suite for every pull request can be costly. RippleGraph is a Python change impact analyser that indexes a repository, builds a typed dependency graph, and maps a supplied diff to symbols. We describe a design for revision-aware propagation, test selection, and Kubernetes deployment. In local validation, all 26 backend tests passed. Across four controlled fixtures, the prototype selected four of five mutation-failing tests, for 80\% recall and a 55.6\% reduction in selected tests relative to running all nine. The missed test used dynamic lookup. In a 300-file local benchmark, median indexing took 747.66\,ms and median first diff analysis took 55.80\,ms. These results characterise controlled fixtures and local prototype performance.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Change impact analysis, call graph, continuous integration, Kubernetes, regression test selection, telemetry.
+\end{IEEEkeywords}
+
+
+
+\section{Introduction}
+Software teams merge changes many times a day, and each change normally triggers an automated build and test run before it is accepted. Continuous integration is now routine in open-source and commercial projects \cite{hilton2016,kinsman2021}, and delivery speed has been linked to organisational performance \cite{forsgren2018}. The practice has a cost. As test suites grow, rerunning every test for every change becomes slow and expensive, and industrial experience shows that testing cost at scale forces teams to run fewer tests per change \cite{memon2017}. The pressure is increasing because AI coding assistants raise the number of changes that reach review, so reviewers must judge the reach of each change quickly \cite{allamanis2018}.
+
+The difficulty is that a diff shows what was edited, not what depends on it. A three-line edit to a utility function may be called from a dozen modules, inherited by subclasses and exercised by tests that live in other directories. A reviewer reading the diff cannot see these relationships, and a developer choosing which tests to run locally has to guess. Guessing too little lets regressions reach the main branch, while running everything wastes minutes of waiting and compute on every pull request. Teams need a prediction of the affected functions, files, modules and tests, produced before the merge and explained well enough to be trusted.
+
+Change impact analysis has a long history. Chianti decomposed a program edit into atomic changes and propagated them through a call graph to find the affected tests, but it targeted Java and ran as an Eclipse plug-in \cite{chianti}. Regression test selection techniques such as Ekstazi select tests from recorded file dependencies \cite{ekstazi}, and a study of static selection showed that class-level analysis can work for Java projects \cite{legunsen2016}. Industrial systems select tests with models trained on large amounts of historical data \cite{machalica2019}, which small teams do not have. For Python, call graph construction is harder because of dynamic features \cite{pycg}, and we are not aware of an open tool that combines atomic change extraction, graph propagation, test identification and a deployment path in one system. Existing work also reports selection accuracy but seldom reports the operational cost of running the analysis as a service.
+
+This paper presents RippleGraph, a Python change impact analyser that follows the Chianti pipeline and extends it. We focus on Python because it is among the most widely used languages and its dynamic nature makes impact analysis a hard case. Our approach keeps the analysis static and independent of history, so that it can run on a fresh clone inside a pull request, and it keeps every prediction explainable by attaching the call sites that connect a changed symbol to an impacted one. We build the tool as a service and not as a script, because teams want the same analysis in the terminal, in the pull request and on a dashboard, and because a service raises practical questions about cost, scaling and monitoring that a script hides. We ask two questions.
+\begin{itemize}
+\item \textbf{RQ1:} On controlled Python fixtures, how does the prototype's call propagation compare with file-level baselines in recall, precision, and selected test count? How do depth and unresolved dependencies affect the observed selections?
+\item \textbf{RQ2:} What are the local indexing, graph construction, and analysis times as input size grows, and how does selected-test runtime compare with running the full fixture suite?
+\end{itemize}
+
+Our contributions are as follows.
+\begin{itemize}
+\item We design RippleGraph, which maps added, deleted and module-level edits to atomic symbol changes and propagates them with call-site evidence and a transparent, non-learned risk score.
+\item We describe a deployment architecture with containers, a GitHub Action for pull requests, Kubernetes manifests with autoscaling, and OpenTelemetry and Prometheus instrumentation.
+\item We report local prototype results and define a protocol for comparing four baselines using coverage, mutations, and component ablations.
+\item We identify the repository and describe how to reproduce the prototype checks.
+\end{itemize}
+Section II reviews related work and Section III defines the problem. Section IV presents the method, Section V the experimental setup and Section VI the results, followed by discussion in Section VII and conclusions in Section VIII.
+
+\section{Related Work}
+\subsection{Change Impact Analysis}
+Bohner and Arnold define software change impact analysis as identifying the potential consequences of a change, or estimating what must be modified to accomplish it \cite{bohner1996}. Lehnert's review and the survey of Li et al.\ classify techniques into static, dynamic and history-based families and note that most tools are research prototypes for Java and C \cite{lehnert2011,li2013}. Ryder and Tip classified edits to object-oriented programs into atomic changes and used them to find affected tests \cite{ryder2001}, and Chianti implemented the idea in an Eclipse plug-in, reporting that the changes affecting a single failing test were a small part of the whole edit \cite{chianti}. History-based approaches such as the mining work of Zimmermann et al.\ suggest entities that changed together in the past \cite{zimmermann2004}. They need a long, stable version history and cannot say anything about newly written code, while static propagation works on a single snapshot. RippleGraph follows the static, atomic-change line of work because it needs no history and can explain each prediction with a path in the graph. Compared with Chianti, the main differences are the target language, the handling of deleted and module-level edits, the use of import and inheritance edges besides calls, and the packaging as a service. Static techniques also share a weakness with all over-approximating analyses: they may name tests that are not truly affected, so their value depends on how much they reduce the test set without losing affected tests, which is what we measure.
+
+\subsection{Regression Test Selection}
+Rothermel and Harrold gave the classical safe selection technique, which compares control-flow graphs of two program versions and selects every test that reaches a changed node \cite{rothermel1997}. Ekstazi records the files each test uses at run time and reruns a test when one of them changes, which lowered end-to-end time on open-source Java projects \cite{ekstazi}. Legunsen et al.\ compared static and dynamic selection on evolving Java software and found trade-offs between safety, precision and cost \cite{legunsen2016}. At industrial scale, Google reported that running all tests on every change is unaffordable and described selection and scheduling policies \cite{memon2017}, while Facebook trained a predictive model on history to run a fraction of the tests \cite{machalica2019}. Comparing these approaches, dynamic techniques are precise but need an instrumented run for each test, and learned techniques need large labelled histories and are not released. A static, history-free selector is less precise by construction, but it can analyse a fresh clone without recorded test histories, which is the setting we target. The studies also differ in what they treat as ground truth. Dynamic work usually compares the selected set with the tests that exercise the changed code, while industrial work uses observed failures, and the two answers can differ by a wide margin. Our local evaluation uses known fixture dependencies and observed mutation failures. The broader protocol also specifies per-test coverage.
+
+\subsection{Python Analysis and Graph Tooling}
+Python makes static analysis difficult because names are bound at run time. PyCG builds call graphs with an assignment-based analysis and reports high precision with incomplete recall on dynamic constructs \cite{pycg}. RippleGraph uses a simpler resolver that follows import bindings, re-exports and unique suffix matches, and it counts the calls it cannot resolve instead of guessing them. The graph itself is stored with NetworkX, a general-purpose Python graph library \cite{hagberg2008}. A conservative resolver trades recall for precision in the same way that PyCG does: an unresolved call is a missing edge, and a missing edge can hide an affected test. Because of this we treat the unresolved-call ratio as a quality indicator for every repository and relate it to selection recall in the results.
+
+\subsection{CI, Delivery and Observability}
+Hilton et al.\ and Kinsman et al.\ measured how CI and GitHub Actions are adopted and what they cost \cite{hilton2016,kinsman2021}. Sadowski et al.\ showed that analysis results are most useful when surfaced inside the code review workflow \cite{sadowski2018}, which motivates our pull-request comment. Kubernetes grew out of container orchestration at Google \cite{burns2016}, containers give environment parity \cite{merkel2014}, and distributed tracing in the style of Dapper \cite{dapper} and the practices of site reliability engineering \cite{sre2016} define what a production service should expose. OpenTelemetry standardises the corresponding signals \cite{otel}. These works describe the platform, not an impact analyser running on it. Tracing systems in particular show that a service must expose its own latency and failure behaviour before operators can trust it, which motivates proposed instrumentation within each analysis stage.
+
+\subsection{Comparison and Gap}
+Table~\ref{tab:rel} compares eight representative studies. It can be observed that the closest static tools target Java, the history-based and learned tools need data that small teams lack, and the Python work stops at call graph construction. These studies motivate jointly reporting selection quality and operating cost for RippleGraph.
+
+\begin{table}[t]
+\centering
+\caption{Comparison of key related work}\label{tab:rel}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\begin{tabular}{L{0.75in}L{0.85in}L{0.9in}L{0.75in}L{0.95in}L{0.85in}L{0.65in}}
+\toprule
+Work & Problem & Method & Data & Key result & Limitation & Relevance\\
+\midrule
+Chianti \cite{chianti} & Effect of edits on tests & Atomic changes, call graph & Daikon CVS history & Few changes affect one test & Java, IDE plug-in & Core pipeline\\
+Zimmermann \cite{zimmermann2004} & Co-changed entities & Association rules & Open-source histories & Suggests related edits & Needs history & History contrast\\
+Rothermel \cite{rothermel1997} & Safe test selection & CFG comparison & Benchmark programs & Safe selection with savings & Costly at scale & Safety notion\\
+Ekstazi \cite{ekstazi} & Test selection & Dynamic file dependencies & Open-source Java & Less time than retest-all & Needs recorded runs & File-level baseline\\
+Legunsen \cite{legunsen2016} & Static selection & Class-level analysis & Open-source Java & Safety--cost trade-offs & Java only & Static case\\
+Machalica \cite{machalica2019} & Cheaper CI & Learned model & Facebook changes & Fraction of tests, most failures caught & Proprietary data & Learned contrast\\
+PyCG \cite{pycg} & Python call graphs & Assignment graph & Python benchmark & High precision, partial recall & Dynamic features & Graph quality\\
+Li \cite{li2013} & CIA overview & Survey & Literature & Technique taxonomy & No tool & Taxonomy\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Background and Problem Formulation}
+Three concepts underlie the method. An abstract syntax tree (AST) is the tree form of a source file produced by the language parser. A call graph is a directed graph whose nodes are functions and whose edges say that one function calls another. A regression test selection technique is \emph{safe} if it selects every test whose result could change because of an edit \cite{rothermel1997}. Following Chianti, an \emph{atomic change} is an edit expressed on a program symbol, such as a changed, added or deleted method, rather than on text lines \cite{chianti}. Table~\ref{tab:not} lists the notation used in the rest of the paper. The input diff is in the unified format produced by \texttt{git diff}: each changed file has one or more hunks, and each hunk header gives the first line and the length of the changed region in the old and in the new file. Added lines exist only in the new file and deleted lines only in the old file, so their line numbers must be interpreted against different revisions. A static analysis is sound for a property if it never misses an instance of it and precise if it rarely reports false instances; impact analysis normally accepts some imprecision to avoid missing real effects, and the unresolved calls of Python mean that our analysis is not fully sound.
+
+\begin{table}[t]
+\centering
+\caption{Notation}\label{tab:not}
+\small
+\begin{tabular}{ll}
+\toprule
+Symbol & Meaning\\
+\midrule
+$R$, $R'$ & Repository at the base and head revisions\\
+$G=(V,E)$ & Dependency graph of $R'$ with node set $V$ and edge set $E$\\
+$V_f, V_m, V_s, V_t$ & File, module, symbol and test nodes\\
+$E_C, E_I, E_H$ & \textsc{calls}, \textsc{imports} and \textsc{inherits} edges, $u\to v$ meaning $u$ uses $v$\\
+$L^{+}(f), L^{-}(f)$ & Added line numbers (head) and deleted line numbers (base) of file $f$\\
+$[a_s,b_s]$ & First and last line of symbol $s$\\
+$\Delta$ & Set of atomic changes (changed symbols)\\
+$d$ & Maximum propagation depth\\
+$h(v,\delta)$ & Length of the shortest path from $v$ to $\delta$ in $E_C\cup E_I\cup E_H$\\
+$I_d(\Delta)$ & Impact set of $\Delta$ within depth $d$\\
+$T$, $T_{aff}$, $T_{gt}$ & All tests, predicted affected tests, ground-truth affected tests\\
+$\rho(v)$ & Risk score of node $v$, from 0 to 100\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Problem.} The input is a repository snapshot $R'$ at the head revision, the base revision $R$, and the unified diff $D$ between them. The output is the impact set $I_d(\Delta)$ of functions, files and modules, the set of affected tests $T_{aff}\subseteq T$, and a risk score $\rho(v)$ for each impacted node, each with the evidence that explains it. The goal is to make $T_{aff}$ contain as many tests of $T_{gt}$ as possible while keeping $|T_{aff}|$ much smaller than $|T|$. We assume the code is Python 3 and that tests can be recognised by naming convention. We do not predict whether a test will fail, only whether it may be affected. Dynamic features such as reflection, monkey patching and runtime code generation, other languages and non-code files are out of scope.
+
+\section{Proposed Methodology}
+This section describes the intended complete design. The current prototype maps added lines to indexed symbols and propagates impact through incoming call edges. Section VI reports measurements of that prototype. Repository-scale ablations, Kubernetes replica scaling, and telemetry overhead belong to the broader system evaluation.
+\subsection{System Architecture}
+Fig.~\ref{fig:arch} shows the proposed architecture. The current React client calls FastAPI endpoints for ingestion, source browsing, AST indexing, graph building, and diff analysis. The browser, CLI, and GitHub Action are intended to expose the same analysis workflow. The proposed deployment adds persistent storage, traces, metrics, and dashboards.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize,
+ box/.style={draw,rounded corners=2pt,minimum width=2.1cm,minimum height=0.75cm,align=center,fill=gray!8},
+ ext/.style={draw,dashed,rounded corners=2pt,minimum width=2.1cm,minimum height=0.75cm,align=center},
+ arr/.style={-{Stealth[length=2mm]}}]
+\node[ext] (dev) {Developer\\pull request};
+\node[box,right=0.7cm of dev] (cli) {CLI /\\GitHub Action};
+\node[box,below=0.5cm of cli] (ui) {React UI\\(impact tree)};
+\node[box,right=0.9cm of cli] (api) {FastAPI\\service};
+\node[box,right=0.9cm of api] (idx) {Indexer\\(AST)};
+\node[box,below=0.55cm of idx] (gb) {Graph\\builder};
+\node[box,below=0.55cm of api] (imp) {Impact engine\\+ risk score};
+\node[box,below=0.55cm of imp] (rep) {Report\\generator};
+\node[box,right=0.9cm of gb] (db) {Database\\+ volume};
+\node[box,below=0.55cm of gb] (otel) {OTel collector\\Prometheus, Grafana};
+\draw[arr] (dev)--(cli); \draw[arr] (cli)--(api); \draw[arr] (ui)--(api);
+\draw[arr] (api)--(idx); \draw[arr] (idx)--(gb); \draw[arr] (gb)--(imp);
+\draw[arr] (api)--(imp); \draw[arr] (imp)--(rep); \draw[arr] (gb)--(db);
+\draw[arr,dashed] (imp.south east)--(otel.north west);
+\begin{pgfonlayer}{background}
+\node[draw,dotted,rounded corners=4pt,fit=(api)(idx)(gb)(imp)(rep)(db)(otel),inner sep=7pt,label={[font=\scriptsize]north east:Kubernetes namespace}] {};
+\end{pgfonlayer}
+\end{tikzpicture}}
+\caption{Proposed RippleGraph architecture. The dashed box represents an external participant. The dotted frame marks components planned for the Kubernetes namespace.}\label{fig:arch}
+\end{figure}
+
+\subsection{Indexing and Dependency Graph}
+The indexer parses every Python file outside excluded directories. For each class, function, method, nested function and asynchronous variant it stores a qualified name, line range, parameters, decorators and base classes. Because two definitions can share a qualified name, each symbol identifier also carries its line and column. The indexer also records every import, including relative imports, and every call expression with its enclosing symbol. The graph builder creates file, module and symbol nodes and the edges \textsc{contains}, \textsc{imports} and \textsc{calls}. A call is resolved through the import bindings of its file, through re-exports in package \texttt{\_\_init\_\_} files, and through suffix matching only when exactly one module matches. Unresolved calls are counted by reason and are never guessed, so the unresolved ratio measures how incomplete the graph is. We add two features beyond the base pipeline: \textsc{inherits} edges, resolved like calls from the recorded base classes, and test nodes, which are functions named \texttt{test\_*} in files matching \texttt{test\_*.py} or \texttt{*\_test.py} or in \texttt{Test*} classes.
+
+\subsection{Atomic Change Extraction}
+The diff parser reads each hunk header and tracks old and new line numbers separately, because added lines belong to the head revision and deleted lines to the base. Each added line is mapped to the smallest symbol of the head index that encloses it. Each deleted line is mapped in the same way against an index of the base revision, obtained by indexing the base files named in the diff. Lines that fall in no symbol, such as module constants, are assigned to the module node. For a file $f$ with symbols $S_f$, the mapping of a line $\ell$ is
+\begin{equation}
+\mu(\ell,f)=\operatorname*{arg\,min}_{s\in S_f:\; a_s\le \ell\le b_s}(b_s-a_s),
+\end{equation}
+and the set of atomic changes is $\Delta=\Delta^{+}\cup\Delta^{-}\cup\Delta^{mod}$, where $\Delta^{+}$ collects $\mu(\ell,f)$ over added lines on $R'$, $\Delta^{-}$ collects it over deleted lines on $R$, and $\Delta^{mod}$ holds the module nodes of lines with no enclosing symbol. We choose the smallest enclosing symbol so that an edit inside a method is attributed to the method and not to its class, which would make the impact set needlessly large. A renamed function appears as one deletion and one addition.
+
+\subsection{Impact Propagation and Test Selection}
+Edges point from the user to the used element, so impact travels against edge direction. A node $v$ is impacted when some changed symbol is reachable from $v$ within $d$ steps:
+\begin{equation}
+I_d(\Delta)=\{\,v\in V:\exists\,\delta\in\Delta,\; 1\le h(v,\delta)\le d\,\},
+\end{equation}
+where $h$ is computed over $E_C\cup E_I\cup E_H$. For deleted symbols the proposed traversal uses baseline dependencies and maps surviving dependents to head identities. Dependency paths retain source evidence for calls, imports, and inheritance. Nodes at distance one are \emph{direct} and the others \emph{transitive}. The affected tests are the test nodes in the impact set together with the tests whose file imports a changed module:
+\begin{equation}
+T_{aff}=\bigl(I_d(\Delta)\cap V_t\bigr)\cup\{\,t\in V_t:\ \text{file}(t)\ \text{imports}\ m\ \text{for some}\ m\in\Delta^{mod}\,\}.
+\end{equation}
+We bound the depth to control the number of paths examined. A breadth-first search over the reversed graph takes time linear in the visited nodes and edges. A depth sweep in the proposed evaluation would quantify the recall and reduction trade-off.
+
+\subsection{Risk Score}
+Reviewers need an order in which to read the result, so each impacted non-test node receives
+\begin{equation}
+\rho(v)=100\Bigl(w_h\,\frac{1}{h(v)}+w_f\,\frac{\log(1+\deg^{-}(v))}{\log(1+\deg^{-}_{\max})}+w_t\,\bigl(1-c(v)\bigr)\Bigr),
+\end{equation}
+where $h(v)$ is the shortest distance to a changed symbol, $\deg^{-}(v)$ the number of incoming edges, $\deg^{-}_{\max}$ the largest incoming degree in the graph, $c(v)=1$ if some test in $T_{aff}$ reaches $v$ and $0$ otherwise, and $w_h+w_f+w_t=1$. Use zero for the fan-in term when the graph has no incoming edges. The score gives priority to nearby nodes with high fan-in and no selected test reaching them. The score is a documented heuristic and not a trained model, so every contribution can be shown to the user, and the weights are listed in Table~\ref{tab:par}.
+
+\subsection{Procedure and Impact Tree}
+Algorithm~\ref{alg:main} gives the procedure and Fig.~\ref{fig:flow} shows the flow from diff to report. The result is rendered as a layered tree: the changed symbols form the root level, direct callers the second level, and further hops the lower levels, with test nodes drawn in a different style. The interface lays the nodes out with the Dagre layered-graph algorithm inside a React Flow canvas and lets the user switch between horizontal and vertical layouts. Fig.~\ref{fig:tree} shows the tree for a toy example.
+
+\begin{algorithm}[t]
+\caption{Impact analysis of a change}\label{alg:main}
+\KwIn{Base revision $R$, head revision $R'$, diff $D$, depth $d$}
+\KwOut{Impact set $I_d(\Delta)$, affected tests $T_{aff}$, risk scores $\rho$}
+Index $R'$ and build $G$ with edges $E_C$, $E_I$, $E_H$ and test nodes\;
+Parse $D$ into hunks with separate old and new line numbers\;
+Index the base files named in $D$\;
+Use baseline dependencies for deleted symbols and match surviving dependents to head identities\;
+\ForEach{changed file $f$}{
+ map each added line with Eq.~(1) on $R'$ and each deleted line on $R$\;
+ assign lines outside any symbol to the module node of $f$\;
+}
+Collect $\Delta$\;
+Run breadth-first search on the reversed graph from $\Delta$ to depth $d$ to obtain $I_d(\Delta)$ by Eq.~(2)\;
+Compute $T_{aff}$ by Eq.~(3)\;
+Compute $\rho(v)$ by Eq.~(4) for every impacted non-test node\;
+\Return{$I_d(\Delta)$, $T_{aff}$, $\rho$ with call-site evidence}\;
+\end{algorithm}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+ st/.style={draw,rounded corners=2pt,minimum width=1.55cm,minimum height=0.8cm,align=center,fill=gray!8},
+ arr/.style={-{Stealth[length=2mm]}}]
+\node[st] (a) {Unified\\diff};
+\node[st,right=0.35cm of a] (b) {Parse\\hunks};
+\node[st,right=0.35cm of b] (c) {Map lines\\to symbols};
+\node[st,right=0.35cm of c] (d) {Build or\\load graph};
+\node[st,below=0.6cm of d] (e) {Reverse\\propagation};
+\node[st,left=0.35cm of e] (f) {Select\\tests};
+\node[st,left=0.35cm of f] (g) {Risk\\ranking};
+\node[st,left=0.35cm of g] (h) {Report,\\tree, PR\\comment};
+\foreach \x/\y in {a/b,b/c,c/d,d/e,e/f,f/g,g/h}{\draw[arr] (\x)--(\y);}
+\end{tikzpicture}
+\caption{Workflow from a unified diff to the impact report. The first row is read left to right and the second row right to left; propagation starts once the graph and the atomic changes are available.}\label{fig:flow}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+ sym/.style={draw,rounded corners=2pt,align=center,minimum height=0.65cm,fill=gray!8},
+ chg/.style={draw,rounded corners=2pt,align=center,minimum height=0.65cm,fill=red!15,very thick},
+ tst/.style={draw,align=center,minimum height=0.65cm,fill=blue!10,dashed},
+ level 1/.style={sibling distance=6.2cm,level distance=1.6cm},
+ level 2/.style={sibling distance=3.0cm,level distance=1.6cm},
+ level 3/.style={sibling distance=3.0cm,level distance=1.6cm},
+ edge from parent/.style={draw,-{Stealth[length=2mm]}}]
+\node[chg] {billing.calculate\_total\\(changed)}
+ child{node[sym]{checkout.total\_price\\hop 1}
+  child{node[sym]{api.create\_order\\hop 2}
+   child{node[tst]{test\_create\_order\\hop 3}}}
+  child{node[tst]{test\_total\_price\\hop 2}}}
+ child{node[sym]{reports.monthly\_revenue\\hop 1}
+  child{node[tst]{test\_monthly\_revenue\\hop 2}}};
+\end{tikzpicture}
+\caption{Illustrative impact tree for a toy repository, drawn by hand to explain the output (not a measured result). The shaded box is the changed symbol, solid boxes are impacted functions and dashed boxes are affected tests.}\label{fig:tree}
+\end{figure}
+
+\subsection{Working-copy Review and Repair}
+The implemented explorer reads files from a working copy and keeps a Git
+baseline. The broader workflow adds atomic editing, deletion, revert,
+baseline reset, comparison with a second ZIP, and a diff viewer. The
+proposed analyser compares AST signatures across revisions and checks
+call-site argument compatibility. It distinguishes incompatible calls
+from compatible calls that warrant review and links each finding to the
+source line.
+
+The proposed repair workflow combines graph results with semantic
+neighbours from revision-specific symbol embeddings. Candidate
+provenance remains visible. An optional language-model provider proposes
+patches within the candidate list, with a deterministic fallback when no
+provider is available \cite{sbert,lewis2020}. Remote prompts use only the
+relevant source and evidence with credential redaction. Each patch is
+checked for scope, clean application, and Python syntax. The user reviews
+the patch before applying it, then can rerun analysis and execute selected
+tests in an isolated job.
+
+\subsection{Deployment, Integration and Telemetry}
+The deployment design uses non-root container images and a Compose stack for development. The planned Kustomize configuration provides Deployments, Services, Ingress, configuration and secrets, persistent volumes, resource limits, and autoscaling. Database readiness is checked through the backend health endpoint. The GitHub Action would post or update one pull-request comment with narrowly scoped permissions. The current clone handler checks destinations for non-public addresses.
+
+The telemetry design follows OpenTelemetry \cite{otel}. Proposed spans cover indexing, graph building, and analysis. Structured logs carry request identifiers. Prometheus would record request latency, indexing duration, graph size, unresolved calls, and analysis outcomes, with Grafana displaying these signals.
+Deployment design also includes per-user project isolation, upload and
+provider rate limits, retention, and restricted test jobs with resource
+and execution deadlines.
+
+\section{Experimental Setup}
+\textbf{Environment.} The local validation used Windows and Python 3.12.9. The performance check used FastAPI's in-process test client and temporary project storage. It does not include HTTP transport between machines.
+
+\textbf{Fixture and procedure.} The three-file fixture defines \texttt{total(amount)} in \texttt{pricing.py} and \texttt{quote(amount)} in \texttt{checkout.py}, which imports and calls \texttt{total}. In \texttt{test\_checkout.py}, two tests import \texttt{quote} and check that it returns 0 and 100 for those respective inputs. A third test is independent. We imported three fresh copies through the ZIP endpoint. For each copy we timed indexing and graph construction once, then submitted a unified diff changing \texttt{return amount + 0} to \texttt{return amount} in \texttt{pricing.total}. After one warm-up request per copy, we timed ten sequential analysis requests per copy. The p95 is the 29th value among the 30 ordered observations.
+
+\textbf{Ground truth and baselines.} For the fixture, the two quote tests are relevant by construction. We identify candidate tests by matching the prototype's impacted symbol names to the fixture's test functions. B1 runs all tests, B2 selects tests in changed test files, and B3 selects all tests in files that transitively import the changed module. B4 denotes the current call-edge prototype. A larger evaluation would run the four baselines against per-test coverage contexts and mutation-induced failures \cite{jia2011} on pinned parent and head revisions, with graph ablations and depth sweeps over the same inputs.
+
+\textbf{Metrics.} Recall is $|T_{aff}\cap T_{gt}|/|T_{gt}|$, precision is $|T_{aff}\cap T_{gt}|/|T_{aff}|$, and suite reduction is $1-|T_{aff}|/|T|$. Precision is undefined for an empty selection. Table~\ref{tab:par} separates the local settings from the proposed evaluation settings.
+
+\begin{table}[tbp]
+\centering
+\caption{Local measurement settings and proposed evaluation parameters}\label{tab:par}
+\small
+\begin{tabular}{lll}
+\toprule
+Scope & Parameter & Value\\
+\midrule
+Local & Analysis depth & 3 (default)\\
+Local & Fresh imports / timed analysis requests & 3 / 30\\
+Proposed & Risk weights $(w_h,w_f,w_t)$ & $(0.4,0.3,0.3)$\\
+Proposed & Pilot repositories / eligible changes each & 2 / 5\\
+Proposed & Repetitions / seeds & 3 / 1, 2, 3\\
+Proposed & Fixed replica counts & 1, 2, 4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results and Analysis}
+\subsection{RQ1: Selection Quality}
+The current backend passed all 26 tests in its checkpoint suite. In the three-file fixture, the diff endpoint identified \texttt{pricing.total} and returned \texttt{checkout.quote} and the two quote tests as impacted. It left out the unrelated test. Table~\ref{tab:sel} calculates the selection metrics from the observed prototype output and the three baseline rules on this fixture. The file-level import baseline selects the unrelated test because all three tests share a file.
+
+\begin{table}[tbp]
+\centering
+\caption{Single-fixture results using known test dependencies}\label{tab:sel}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Method & Selected & Recall & Precision & Reduction\\
+\midrule
+B1 run all & 3 & 100\% & 66.7\% & 0\%\\
+B2 changed test files & 0 & 0\% & Undefined & 100\%\\
+B3 file import closure & 3 & 100\% & 66.7\% & 0\%\\
+B4 prototype call propagation & 2 & 100\% & 100\% & 33.3\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A separate signature-change check established that the three fixture tests passed before the edit, the two quote tests failed when a required keyword-only argument was introduced, and all three passed after a manual caller repair. The fixture establishes a case in which symbol-level call propagation improves precision while retaining recall relative to file import closure. The effects of deleted-line mapping, module-level mapping, and inheritance still require the repository evaluation and ablations.
+
+\paragraph{Observed depth sensitivity.}
+We repeated the fixture analysis at depths 1 through 5. At depth 1 the prototype returned only the direct caller, so it identified zero of the two relevant tests. At depth 2 it returned the caller and both relevant tests, reaching 100\% fixture recall with a 33.3\% reduction in selected tests relative to running all three. Depths 3 through 5 returned the same three impacted symbols. In this fixture, the second hop is necessary because each relevant test calls \texttt{checkout.quote}, which in turn calls the changed function.
+
+\paragraph{Controlled dependency fixtures.}
+We evaluated four additional fixtures with the same changed function
+\texttt{core.value}, which returns 1. For each fixture, we ran the full
+pytest suite before and after changing that return value to 2. Tests that
+passed at baseline and failed under this mutation formed the reference
+set. The pytest subprocesses disabled third-party plugin autoload and
+bytecode writes. We then analysed the reverse return-line diff against
+the clean snapshot so that its added line matched the indexed revision,
+mapped impacted symbols to pytest test IDs, and compared the selections
+at depth 3. Each fixture placed its relevant and unrelated tests in the
+same test file.
+
+\begin{table}[tbp]
+\centering
+\caption{Observed selection across four controlled dependency fixtures}
+\label{tab:fixture-comparison}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Fixture & Suite & Mutation failures & Selected & Failures selected\\
+\midrule
+Direct call & 2 & 1 & 1 & 1\\
+Three-hop call chain & 2 & 1 & 1 & 1\\
+Two callers in a shared test file & 3 & 2 & 2 & 2\\
+Dynamic attribute lookup & 2 & 1 & 0 & 0\\
+\midrule
+Total & 9 & 5 & 4 & 4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:fixture-comparison} gives micro-averaged recall of
+80\%, precision of 100\%, and a 55.6\% reduction in selected tests.
+Run-all and transitive file-level import closure each select all nine
+tests on these fixtures, giving 100\% recall, 55.6\% precision, and
+zero reduction. Changed-test-file selection yields an empty set because
+the edit touches only \texttt{core.py}. Its recall is zero and its precision
+is undefined. The multi-hop test first appears at depth 3. The dynamic
+case invokes the callee through \texttt{getattr}. The graph reported
+two unresolved call expressions and the prototype missed its affected
+test. These observations demonstrate the trade-off between
+test reduction and recall on the controlled cases.
+
+\paragraph{Prototype feature coverage.}
+We submitted four isolated hunks against an indexed three-file fixture.
+\texttt{core.py} defines a module constant, a function that reads it, and a
+base class with a method. \texttt{consumer.py} imports the base class and
+defines a subclass. The test file calls the function and the inherited
+method in separate tests. The graph contained three import edges, two
+call edges, and zero inheritance edges. Table~\ref{tab:feature-checks}
+records the observed endpoint outputs. These are capability checks on the
+current prototype.
+
+\begin{table}[tbp]
+\centering
+\caption{Observed diff-analysis behaviour on four feature probes}
+\label{tab:feature-checks}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Change & Mapped symbols & Impacted tests & Unmapped lines\\
+\midrule
+Function body replacement (control) & 1 & 1 & 1\\
+Function deletion only & 0 & 0 & 2\\
+Module constant replacement & 0 & 0 & 2\\
+Base method replacement & 1 & 0 & 1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The control mapped the added line and reached its caller. The deletion
+returned two lines requiring a baseline index. The module edit left its
+added line unmapped because it had no enclosing symbol. The base method
+was mapped, but the inheritance-dependent test was absent from the
+impact response. For each replacement, the old line was also reported
+as unmapped.
+
+\subsection{RQ2: Operational Cost}
+The three imports each produced a graph of 11 nodes and 13 edges. All three recorded call sites resolved on this fixture. Table~\ref{tab:cost} summarises the elapsed times. The analysis result applies to sequential in-process requests on a small local project. Replica scaling and telemetry overhead require a separate deployed workload, comparing throughput and latency at fixed replica counts and CPU use with instrumentation enabled and disabled.
+
+\begin{table}[tbp]
+\centering
+\caption{Local three-file prototype measurements}\label{tab:cost}
+\small
+\begin{tabular}{lrr}
+\toprule
+Stage & Median (ms) & Range or p95 (ms)\\
+\midrule
+Indexing (3 runs) & 33.03 & 30.88--70.75\\
+Graph build (3 runs) & 24.49 & 21.73--26.56\\
+Diff analysis (30 requests) & 6.85 & 8.17 (p95)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Selected versus full pytest runtime.}
+On the clean shared-file fixture, we alternated the order of full-suite
+and selected-suite invocations across five repetitions per mode. Each
+measurement includes the startup and collection cost of a fresh pytest
+process. All invocations passed. The full suite ran three tests with a
+median wall-clock time of 705.8\,ms (range 681.8--722.8\,ms). The selected
+suite ran two tests with a median of 701.3\,ms (range 673.7--730.1\,ms).
+Selection skipped one of three tests, while the median decreased by
+about 4.5\,ms (0.6\%). The overlapping ranges provide little evidence of
+a reliable wall-clock saving on this small fixture.
+
+\paragraph{Local scaling with input size.}
+We generated projects of 10, 100, and 300 Python files, including one
+shared callee and one direct caller in each remaining file. Each size
+was imported three times. For each import we timed one indexing request,
+one graph-build request, and the first diff-analysis request at depth 3.
+The measurements include in-process API overhead and exclude upload
+time. Every call resolved and the analysis returned every generated
+caller. Table~\ref{tab:input-scaling} reports the medians.
+
+\begin{table}[tbp]
+\centering
+\caption{Local scaling across three fresh imports per input size}
+\label{tab:input-scaling}
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+Files & Nodes & Edges & Indexing (ms) & Graph build (ms) & Analysis (ms)\\
+\midrule
+10 & 30 & 38 & 52.43 & 27.96 & 23.42\\
+100 & 300 & 398 & 263.65 & 43.63 & 34.48\\
+300 & 900 & 1198 & 747.66 & 88.70 & 55.80\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Indexing was the most expensive measured stage at each size. The
+largest input took about 0.75 seconds to index and 55.80\,ms to analyse
+after graph construction. The generated graph has a single shared
+callee, so these measurements describe local input scaling for that
+dependency shape.
+
+\section{Discussion}
+For RQ1, the prototype was more precise than transitive file-level import closure on the four controlled fixtures (100\% versus 55.6\%), while its recall was lower (80\% versus 100\%). The dynamic lookup miss and the feature probes show specific limitations of the current selector. Dynamic dispatch, decorators, and reflection can obscure dependencies and lower recall \cite{pycg}.
+
+For RQ2, indexing dominated all three local input-size trials. Running fewer tests on the shared-file fixture produced a small difference in median wall-clock time with overlapping ranges. The in-process measurements leave Kubernetes network, storage, replica scaling, and instrumentation costs open.
+
+\textbf{Threats to validity.} The fixtures share simple dependency shapes. Mutation failures approximate faults and the choice of operator affects which tests fail. Baseline selections are derived from explicit rules, and the runtime comparison covers one three-test fixture. The size benchmark uses three fresh imports per size and sequential requests on one host. \textbf{Ethics.} The local experiments used synthetic project files.
+
+\section{Conclusion and Future Work}
+This paper presented RippleGraph's current Python change impact prototype and the design for revision-aware test selection and deployment. Across four controlled fixtures, call propagation selected four of five mutation-failing tests and reduced the selected count from nine to four. The missed test used dynamic lookup. The 300-file local benchmark measured median indexing of 747.66\,ms and first analysis of 55.80\,ms. A separate repeated-request check on the three-file fixture measured 6.85\,ms median and 8.17\,ms p95.
+
+The next evaluation should measure how deleted-line handling, module-level mapping, import edges, and inheritance edges affect recall across repositories. Deployment trials should separately quantify replica scaling and telemetry overhead. Additional directions include support for other languages, dynamic coverage, retrieval-augmented review notes \cite{lewis2020}, and a developer study of pull-request feedback.
+
+\section*{Code Repository and Reproducibility}
+The project repository is \url{https://github.com/yakoob-md/ripple_graph}. From the backend directory, run \texttt{pytest} to reproduce the checkpoint. The experimental setup describes the fixture and timing procedure.
+
+\section*{AI-Use Declaration}
+OpenAI Codex assisted with checking the report against the prototype, running local validation, and editing the LaTeX. The authors should confirm any additional AI use before submission.
+
+% Add the individual contribution statement after the authors confirm their roles.
+
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}
