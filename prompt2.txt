@@ -1,0 +1,73 @@
+
+# TASK: Project Evaluation, Feasibility Analysis & End-to-End Implementation Roadmap
+
+I have attached the ZIP of my project (`RippleGraph`). Please examine the codebase, understand how it is currently designed, and help me take it from its current prototype state to a fully completed, enterprise-ready system.
+
+---
+
+### 1. High-Level Overview of What Is Currently Implemented
+To give you quick context before you explore the files:
+- **Backend (Python / FastAPI / Uvicorn / NetworkX)**:
+  - Repository ingestion via local ZIP upload and Git repository clone (`backend/app/ingestion/`).
+  - AST-based symbol extraction (classes, functions, methods, parameters, line numbers, imports, calls) (`backend/app/indexing/`).
+  - Graph builder constructing file, module, symbol, and test nodes with Call, Import, and Inheritance edges (`backend/app/graph/`).
+  - Unified diff parser mapping changed lines to atomic symbols and performing reverse BFS graph traversal to calculate blast radius, impacted callers, and a risk score (`backend/app/impact/`).
+- **Frontend (React / TypeScript / Vite / React Flow / Dagre)**:
+  - UI with interactive graph/tree visualization, source file explorer, and diff change analysis pages.
+
+---
+
+### 2. Core Project Objective
+The main objective is **Pre-Merge Code Change Impact Prediction**:
+- A developer uploads a repository (locally or via GitHub link) and provides a change/diff.
+- The system uses an accurate tree-based static analysis methodology to analyze the repository and identify what files, functions, modules, and tests are affected.
+- The UI must clearly display the blast radius, impacted nodes, and exact evidence so a reviewer or developer can confidently make a **"Go / No-Go" merge decision**.
+- The system should recommend the exact subset of affected tests to run rather than executing the entire test suite.
+
+---
+
+### 3. Requirements & Professor's Recommendations to Incorporate
+My professor provided specific feedback that must be integrated:
+1. **Cloud-Native Deployment & Kubernetes**:
+   - Production containerization (Docker) and Kubernetes orchestration (Deployments, Services, Persistent Volumes, Ingress).
+2. **Autoscaling & Enterprise Scalability**:
+   - Handling large repositories without UI freezing; autoscaling (HPA / Horizontal Pod Autoscaling) and asynchronous processing.
+3. **Telemetry & Observability**:
+   - Production telemetry (e.g., OpenTelemetry distributed tracing across indexing/graph building/analysis, Prometheus metrics, and Grafana monitoring).
+4. **Company Purpose & Developer Ergonomics**:
+   - Enterprise developer comfort (e.g., CI/CD / GitHub Action PR checks, CLI tool).
+5. **Notification Support**:
+   - Notification system (e.g., in-app notifications, webhooks, PR comments, or Slack/email alerts) when analysis or test runs complete, or when high-risk changes are detected.
+
+---
+
+### 4. What I Need From You (Deliverables)
+
+Please inspect the attached code and provide:
+
+1. **Codebase Audit & Feasibility Assessment**:
+   - What is already working well vs. what is missing, incomplete, or hardcoded?
+   - Evaluate the feasibility of all requested additions (Kubernetes, Autoscaling, Telemetry, Notifications, Test Selection, Decision Gate). Are any of these unrealistic or blocked by current architecture? If yes, what are the workarounds?
+
+2. **Literature & Methodology Recommendations**:
+   - Based on established academic research and industry best practices in Change Impact Analysis (CIA), Regression Test Selection (RTS), and Call Graph Construction for dynamic languages like Python:
+   - What are the best, proven methodologies to handle deleted symbols, dynamic calls, inheritance, and test identification accurately?
+   - How should the impact tree and risk scoring be structured mathematically to be credible and explainable?
+
+3. **Step-by-Step Phased Implementation Roadmap**:
+   - A prioritized, milestone-by-milestone roadmap to complete this project from end to end.
+   - For each milestone, specify:
+     - Exact components/files to create or update.
+     - Architecture/design choices.
+     - How it integrates seamlessly with the existing codebase.
+     - Verification / testing criteria to ensure it works reliably.
+
+4. **Notification & Developer Workflow Architecture**:
+   - How the notification system should be designed and implemented across the stack (backend triggers, queue/events, and frontend/external alerts).
+
+
+All the metrics and things specified in the course handout to be covered 
+and needs to implmented of all the evalaution pahses 
+the methodolgy to be genuine should be suing actual models and llm
+
+also consult the files attached for the prvious set of prompts 
