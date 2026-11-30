@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ripplegraph-config
+  namespace: ripplegraph
+data:
+  ENVIRONMENT: "prod"
+  STORAGE_PATH: "/storage"
+  WORKER_MODE: "external"
+  LOG_LEVEL: "INFO"
+  LOG_JSON: "true"
+  CORS_ORIGINS: '["http://ripplegraph.local","http://localhost:5173"]'
+  LLM_PROVIDER: "gemini"
+  LLM_MODEL: "gemini-2.5-flash"

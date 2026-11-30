@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ripplegraph
+      POSTGRES_PASSWORD: ripplegraph_dev_password
+      POSTGRES_DB: ripplegraph
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ripplegraph"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      ENVIRONMENT: dev
+      STORAGE_PATH: /storage
+      DATABASE_URL: postgresql+psycopg://ripplegraph:ripplegraph_dev_password@postgres:5432/ripplegraph
+      WORKER_MODE: external
+      CORS_ORIGINS: '["http://localhost","capacitor://localhost","http://localhost:5173","http://localhost:8080"]'
+    ports:
+      - "8000:8000"
+    volumes:
+      - ripplegraph_storage:/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.worker"]
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      ENVIRONMENT: dev
+      STORAGE_PATH: /storage
+      DATABASE_URL: postgresql+psycopg://ripplegraph:ripplegraph_dev_password@postgres:5432/ripplegraph
+      WORKER_MODE: external
+    volumes:
+      - ripplegraph_storage:/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE: /api/v1
+    ports:
+      - "5173:8080"
+    depends_on:
+      - backend
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin_dev_only
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
+  watchdog:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.watchdog_daemon"]
+    environment:
+      WATCHDOG_TARGET_URL: http://backend:8000/api/v1/watchdog/status
+      WATCHDOG_INTERVAL_SECONDS: "15"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  ripplegraph_storage:

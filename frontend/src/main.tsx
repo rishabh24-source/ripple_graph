@@ -3,15 +3,26 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import AppRouter from "./AppRouter";
+import { NotificationProvider } from "./notifications";
 
 import "./index.css";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
 
+if (typeof window !== "undefined" && "serviceWorker" in navigator && import.meta.env.PROD) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
+
 ReactDOM.createRoot(
   document.getElementById("root")!
 ).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}><AppRouter /></QueryClientProvider>
+    <QueryClientProvider client={queryClient}>
+      <NotificationProvider>
+        <AppRouter />
+      </NotificationProvider>
+    </QueryClientProvider>
   </React.StrictMode>
 );

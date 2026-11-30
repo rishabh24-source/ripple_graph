@@ -9,6 +9,7 @@ from app.indexing.python_parser import PythonParser
 from app.indexing.symbol_extractor import extract_symbols
 from app.ingestion.file_discovery import discover_files
 from app.services.project_service import get_project, get_working_copy, save_metadata
+from app.services.revision_engine import index_revision
 from app.storage.layout import get_storage_layout
 
 
@@ -47,6 +48,71 @@ def _load_index_cached(project_id: str, path: str, fingerprint: tuple[int, int])
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def build_index_for_directory(repository_root: Path, project_id: str = "local") -> dict:
+    """Parse all Python files under repository_root into an in-memory index dict."""
+    repository_root = repository_root.resolve()
+    inventory = discover_files(repository_root)
+
+    indexed_files = []
+    all_symbols = []
+    all_imports = []
+    all_calls = []
+    errors = []
+
+    for file_info in inventory["python_files"]:
+        relative_path = file_info["path"]
+        file_path = (repository_root / relative_path).resolve()
+
+        if not file_path.is_relative_to(repository_root):
+            continue
+
+        parsed = PythonParser.parse_file(file_path, repository_root)
+
+        if parsed["status"] == "error":
+            errors.append({
+                "file": relative_path,
+                "error": parsed["error"],
+            })
+            continue
+
+        extracted = extract_symbols(
+            parsed["tree"],
+            relative_path,
+            parsed["source"],
+        )
+
+        indexed_files.append({
+            "path": relative_path,
+            "module": extracted["module"],
+            "symbol_count": len(extracted["symbols"]),
+            "import_count": len(extracted["imports"]),
+            "call_count": len(extracted["calls"]),
+        })
+
+        all_symbols.extend(extracted["symbols"])
+        all_imports.extend(extracted["imports"])
+        all_calls.extend(extracted["calls"])
+
+    return {
+        "project_id": project_id,
+        "indexed_at": datetime.now(UTC).isoformat(),
+        "summary": {
+            "total_files": inventory["total_files"],
+            "python_files": inventory["python_files_count"],
+            "indexed_files": len(indexed_files),
+            "failed_files": len(errors),
+            "total_symbols": len(all_symbols),
+            "total_imports": len(all_imports),
+            "total_calls": len(all_calls),
+        },
+        "files": indexed_files,
+        "symbols": all_symbols,
+        "imports": all_imports,
+        "calls": all_calls,
+        "errors": errors,
+    }
+
+
 def index_repository(project_id: str):
 
     project = get_project(project_id)
@@ -59,79 +125,14 @@ def index_repository(project_id: str):
     except OSError as error:
         raise ValueError("Repository directory is unavailable") from error
 
-    inventory = discover_files(repository_root)
-
-    indexed_files = []
-    all_symbols = []
-    all_imports = []
-    all_calls = []
-    errors = []
-
-    for file_info in inventory["python_files"]:
-
-        relative_path = file_info["path"]
-
-        file_path = (
-            repository_root / relative_path
-        ).resolve()
-
-        if not file_path.is_relative_to(repository_root):
-            continue
-
-        parsed = PythonParser.parse_file(
-            file_path,
-            repository_root
-        )
-
-        if parsed["status"] == "error":
-
-            errors.append({
-                "file": relative_path,
-                "error": parsed["error"]
-            })
-
-            continue
-
-        extracted = extract_symbols(
-            parsed["tree"],
-            relative_path,
-            parsed["source"]
-        )
-
-        indexed_files.append({
-            "path": relative_path,
-            "module": extracted["module"],
-            "symbol_count": len(extracted["symbols"]),
-            "import_count": len(extracted["imports"]),
-            "call_count": len(extracted["calls"])
-        })
-
-        all_symbols.extend(extracted["symbols"])
-        all_imports.extend(extracted["imports"])
-        all_calls.extend(extracted["calls"])
-
-    index_data = {
-        "project_id": project_id,
-        "indexed_at": datetime.now(UTC).isoformat(),
-
-        "summary": {
-            "total_files": inventory["total_files"],
-            "python_files": inventory["python_files_count"],
-            "indexed_files": len(indexed_files),
-            "failed_files": len(errors),
-            "total_symbols": len(all_symbols),
-            "total_imports": len(all_imports),
-            "total_calls": len(all_calls)
-        },
-
-        "files": indexed_files,
-        "symbols": all_symbols,
-        "imports": all_imports,
-        "calls": all_calls,
-        "errors": errors
-    }
+    index_data = build_index_for_directory(repository_root, project_id=project_id)
+    errors = index_data["errors"]
 
     save_index(project_id, index_data)
+    # P05's versioned, pure-engine artifacts coexist with this legacy index so existing
+    # graph/API clients keep their established JSON shape.
+    index_revision(project_id, repository_root, "baseline")
+    index_revision(project_id, repository_root, "working")
 
     project["indexing_status"] = ("completed" if not errors else "partial")
     project["indexed_at"] = index_data["indexed_at"]

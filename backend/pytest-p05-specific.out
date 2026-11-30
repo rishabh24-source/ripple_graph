@@ -1,0 +1,12 @@
+.                                                                        [100%]
+============================== warnings summary ===============================
+..\..\..\..\AppData\Roaming\Python\Python312\site-packages\starlette\formparsers.py:12
+  C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\starlette\formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/test_foundations.py::test_health_stays_responsive_while_large_repository_indexes
+  C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\httpx\_client.py:690: DeprecationWarning: The 'app' shortcut is now deprecated. Use the explicit style 'transport=WSGITransport(app=...)' instead.
+    warnings.warn(message, DeprecationWarning)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 2 warnings in 39.73s

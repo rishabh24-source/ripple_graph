@@ -39,6 +39,7 @@ import {
   ApiError,
 } from "../services/api";
 import { ChangesPanel } from "./ChangesPanel";
+import { useNotifications } from "../notifications";
 
 import "./ProjectExplorer.css";
 
@@ -140,6 +141,7 @@ function ProjectExplorer() {
 
 function ProjectWorkspace({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
+  const { notify, update } = useNotifications();
 
   const [project, setProject] = useState<Project | null>(null);
   const [tree, setTree] = useState<ProjectTreeNode[]>([]);
@@ -256,9 +258,14 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
     setIndexStep("indexing");
     setError("");
 
+    const nid = notify({ type: "loading", title: "Indexing repository…", message: "Discovering Python symbols.", progress: 0, duration: 0 });
+
     try {
 
-      const result = await indexProject(projectId, (job) => setJobProgress(job.progress));
+      const result = await indexProject(projectId, (job) => {
+        setJobProgress(job.progress);
+        update(nid, { progress: job.progress, message: `Indexing… ${job.progress}%` });
+      });
 
       setIndexStatus("completed");
       setIndexSummary(result.result_ref?.summary as IndexSummary);
@@ -266,25 +273,25 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
       // Auto-build dependency graph right after indexing
       setIndexStep("building");
       setJobProgress(0);
-      await buildGraph(projectId, (job) => setJobProgress(job.progress));
+      update(nid, { title: "Building dependency graph…", message: "Constructing call & import graph.", progress: 0 });
+
+      await buildGraph(projectId, (job) => {
+        setJobProgress(job.progress);
+        update(nid, { progress: job.progress, message: `Graph build… ${job.progress}%` });
+      });
       setGraphBuilt(true);
 
-      if (selectedFile?.language === "python" && selectedFile.git_status !== "D") {
-        const symbolData = await getProjectSymbols(
-          projectId,
-          selectedFile.path
-        );
+      update(nid, { type: "success", title: "Ready!", message: "Index and graph built. You can now analyze diffs." });
 
+      if (selectedFile?.language === "python" && selectedFile.git_status !== "D") {
+        const symbolData = await getProjectSymbols(projectId, selectedFile.path);
         if (request === fileRequest.current) setSymbols(symbolData.symbols);
       }
 
     } catch (err) {
-
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Indexing failed"
-      );
+      const msg = err instanceof Error ? err.message : "Indexing failed";
+      setError(msg);
+      update(nid, { type: "error", title: "Indexing failed", message: msg });
 
     } finally {
       setIndexing(false);
@@ -406,6 +413,14 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
         </div>
 
         <div className="explorer-top-actions">
+
+          <button
+            className="analyze-diff-btn"
+            onClick={() => navigate(`/projects/${projectId}/workflow`)}
+            title="Open mobile-friendly Dev+Ops Workflow, Watchdog, and Manager Approvals"
+          >
+            Mobile DevOps
+          </button>
 
           <button
             className="analyze-diff-btn"

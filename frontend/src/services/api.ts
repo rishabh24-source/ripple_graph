@@ -1,10 +1,9 @@
-import { request } from "./http";
+import { getApiBase, request } from "./http";
 import type { ChangesResponse, FileMutationResponse } from "./openapi";
 
 type Changes = ChangesResponse;
 type FileMutation = FileMutationResponse;
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000/api/v1";
 export { ApiError } from "./http";
 
 export interface Project {
@@ -43,7 +42,7 @@ export async function uploadProject(file: File) {
     formData.append("file", file);
 
     const response = await fetch(
-        `${API_BASE}/projects/upload`,
+        `${getApiBase()}/projects/upload`,
         {
             method: "POST",
             body: formData,
@@ -55,7 +54,7 @@ export async function uploadProject(file: File) {
 
 export async function importGitRepository(url: string) {
     const response = await fetch(
-        `${API_BASE}/projects/git`,
+        `${getApiBase()}/projects/git`,
         {
             method: "POST",
             headers: {
@@ -71,14 +70,14 @@ export async function importGitRepository(url: string) {
 }
 
 export async function getProjects() {
-    const response = await fetch(`${API_BASE}/projects`);
+    const response = await fetch(`${getApiBase()}/projects`);
 
     return handleResponse(response) as Promise<Project[]>;
 }
 
 export async function getProjectFiles(id: string) {
     const response = await fetch(
-        `${API_BASE}/projects/${id}/files`
+        `${getApiBase()}/projects/${id}/files`
     );
 
     return handleResponse(response);
@@ -115,7 +114,7 @@ export async function getProjectTree(id: string): Promise<{
     project_id: string;
     tree: ProjectTreeNode[];
 }> {
-    const response = await fetch(`${API_BASE}/projects/${id}/tree`, { cache: "no-store" });
+    const response = await fetch(`${getApiBase()}/projects/${id}/tree`, { cache: "no-store" });
     return handleResponse(response);
 }
 
@@ -170,7 +169,7 @@ export async function waitForJob(
     };
     const poll = async (): Promise<Job> => {
         while (true) {
-            const response = await fetch(`${API_BASE}/jobs/${jobId}`, { cache: "no-store" });
+            const response = await fetch(`${getApiBase()}/jobs/${jobId}`, { cache: "no-store" });
             const job = await handleResponse(response) as Job;
             const done = inspect(job);
             if (done) return done;
@@ -179,7 +178,7 @@ export async function waitForJob(
     };
     if (!("EventSource" in window)) return poll();
     return new Promise<Job>((resolve, reject) => {
-        const source = new EventSource(`${API_BASE}/jobs/${jobId}/events`);
+        const source = new EventSource(`${getApiBase()}/jobs/${jobId}/events`);
         source.addEventListener("progress", (event) => {
             try {
                 const done = inspect(JSON.parse((event as MessageEvent).data) as Job);
@@ -194,13 +193,13 @@ export async function waitForJob(
 }
 
 export async function getProject(id: string): Promise<Project> {
-    const response = await fetch(`${API_BASE}/projects/${id}`);
+    const response = await fetch(`${getApiBase()}/projects/${id}`);
     return handleResponse(response);
 }
 
 export async function indexProject(id: string, onProgress?: (job: Job) => void) {
     const response = await fetch(
-        `${API_BASE}/projects/${id}/index`,
+        `${getApiBase()}/projects/${id}/index`,
         { method: "POST" }
     );
 
@@ -210,7 +209,7 @@ export async function indexProject(id: string, onProgress?: (job: Job) => void) 
 
 export async function getIndexStatus(id: string) {
     const response = await fetch(
-        `${API_BASE}/projects/${id}/index`
+        `${getApiBase()}/projects/${id}/index`
     );
 
     return handleResponse(response);
@@ -228,7 +227,7 @@ export async function getProjectSymbols(
     }
 
     const response = await fetch(
-        `${API_BASE}/projects/${id}/symbols?${params.toString()}`
+        `${getApiBase()}/projects/${id}/symbols?${params.toString()}`
     );
 
     return handleResponse(response);
@@ -242,7 +241,7 @@ export async function getFileContent(
     const params = new URLSearchParams({ path });
 
     const response = await fetch(
-        `${API_BASE}/projects/${id}/file?${params.toString()}`,
+        `${getApiBase()}/projects/${id}/file?${params.toString()}`,
         { cache: "no-store" }
     );
 
@@ -294,6 +293,12 @@ export interface DiffAnalysisResult {
     transitive_dependencies: number;
     affected_files: number;
   };
+  risk: {
+    score: number;
+    level: "none" | "low" | "medium" | "high" | "critical";
+    merge_decision: "go" | "review" | "no-go";
+    affected_tests: string[];
+  };
   affected_files: string[];
   impacts: ImpactEntry[];
   unmapped_changes: Array<{ file: string; line: number; change_type: string; reason: string }>;
@@ -326,7 +331,7 @@ export async function analyzeDiff(
   diff: string,
   maxDepth: number = 3
 ): Promise<DiffAnalysisResult> {
-  const response = await fetch(`${API_BASE}/projects/${id}/analyze-diff`, {
+  const response = await fetch(`${getApiBase()}/projects/${id}/analyze-diff`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ diff, max_depth: maxDepth }),
@@ -335,7 +340,7 @@ export async function analyzeDiff(
 }
 
 export async function buildGraph(id: string, onProgress?: (job: Job) => void) {
-  const response = await fetch(`${API_BASE}/projects/${id}/graph`, {
+  const response = await fetch(`${getApiBase()}/projects/${id}/graph`, {
     method: "POST",
   });
   const accepted = await handleResponse(response) as JobAccepted;
@@ -377,7 +382,7 @@ export interface GraphData {
 }
 
 export async function getGraphData(id: string): Promise<GraphData> {
-  const response = await fetch(`${API_BASE}/projects/${id}/graph`);
+  const response = await fetch(`${getApiBase()}/projects/${id}/graph`);
   return handleResponse(response);
 }
 
@@ -388,7 +393,7 @@ export async function analyzeSymbolImpact(
 ): Promise<SymbolImpactResult> {
   const params = new URLSearchParams({ symbol_id: symbolId, max_depth: String(maxDepth) });
   const response = await fetch(
-    `${API_BASE}/projects/${id}/impact-neighborhood?${params.toString()}`
+    `${getApiBase()}/projects/${id}/impact-neighborhood?${params.toString()}`
   );
   return handleResponse(response);
 }
@@ -413,6 +418,255 @@ export async function getChanges(id: string, signal?: AbortSignal): Promise<Chan
   return request(`/projects/${encodeURIComponent(id)}/changes`, { cache: "no-store" }, signal);
 }
 
+export async function getWorkingDiff(id: string, signal?: AbortSignal): Promise<{ diff: string; has_changes: boolean }> {
+  return request(`/projects/${encodeURIComponent(id)}/diff`, { cache: "no-store" }, signal);
+}
+
 export async function resetBaseline(id: string): Promise<{ status: string }> {
   return request(`/projects/${encodeURIComponent(id)}/baseline/reset`, { method: "POST" });
+}
+
+export interface AlertDispatchPayload {
+  analysis_result: Record<string, unknown>;
+  slack_webhook_url?: string;
+  discord_webhook_url?: string;
+  email_recipients?: string[];
+  generic_webhook_url?: string;
+  github_repo?: string;
+  github_pr?: number;
+}
+
+export interface AlertDispatchResponse {
+  project_id: string;
+  project_name: string;
+  dispatched_channels: Record<string, { status: string; channel?: string; error?: string; status_code?: number }>;
+}
+
+export async function dispatchProjectAlert(
+  projectId: string,
+  payload: AlertDispatchPayload
+): Promise<AlertDispatchResponse> {
+  const response = await fetch(`${getApiBase()}/projects/${projectId}/alerts/dispatch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(response);
+}
+
+export async function getConfiguredNotificationChannels(): Promise<{
+  slack_configured: boolean;
+  discord_configured: boolean;
+  email_configured: boolean;
+  webhook_configured: boolean;
+  github_configured: boolean;
+}> {
+  const response = await fetch(`${getApiBase()}/notifications/channels`);
+  return handleResponse(response);
+}
+
+export interface HiddenDependency {
+  symbol_id?: string | null;
+  name?: string | null;
+  file?: string | null;
+  similarity?: number;
+  reason: string;
+}
+
+export interface AiBriefingResponse {
+  provider: "gemini" | "fallback";
+  summary: string;
+  key_risks: string[];
+  review_checklist: string[];
+  recommendation: string;
+  hidden_dependencies: HiddenDependency[];
+}
+
+export interface SuggestFixResponse {
+  provider: "gemini" | "fallback";
+  caller_name: string;
+  caller_file: string;
+  needs_change: boolean;
+  reason: string;
+  suggested_code: string;
+  original_snippet: string;
+}
+
+export interface GenerateTestsResponse {
+  provider: "gemini" | "fallback";
+  test_code: string;
+  test_names: string[];
+  explanation: string;
+}
+
+export async function fetchAiBriefing(
+  projectId: string,
+  diff: string,
+  analysisResult: DiffAnalysisResult
+): Promise<AiBriefingResponse> {
+  const response = await fetch(`${getApiBase()}/projects/${projectId}/ai/briefing`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ diff, analysis_result: analysisResult }),
+  });
+  return handleResponse(response);
+}
+
+export async function fetchCallerFix(
+  projectId: string,
+  payload: {
+    diff: string;
+    caller_name: string;
+    caller_file: string;
+    line_start: number;
+    line_end: number;
+  }
+): Promise<SuggestFixResponse> {
+  const response = await fetch(`${getApiBase()}/projects/${projectId}/ai/suggest-fix`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(response);
+}
+
+export async function fetchGeneratedTests(
+  projectId: string,
+  diff: string,
+  analysisResult: DiffAnalysisResult
+): Promise<GenerateTestsResponse> {
+  const response = await fetch(`${getApiBase()}/projects/${projectId}/ai/generate-tests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ diff, analysis_result: analysisResult }),
+  });
+  return handleResponse(response);
+}
+
+export interface TestRunCaseResult {
+  requested_name: string;
+  node_id: string;
+  name: string;
+  file: string;
+  status: "passed" | "failed" | "error" | "skipped";
+  duration_seconds: number;
+  message: string;
+}
+
+export interface TestRunResult {
+  project_id: string;
+  status: "passed" | "failed" | "timeout";
+  exit_code: number;
+  duration_seconds: number;
+  summary: {
+    total: number;
+    passed: number;
+    failed: number;
+    error: number;
+    skipped: number;
+  };
+  tests: TestRunCaseResult[];
+  output: string;
+}
+
+export async function runImpactedTests(
+  projectId: string,
+  tests: string[],
+  onProgress?: (job: Job) => void
+): Promise<TestRunResult> {
+  const response = await fetch(`${getApiBase()}/projects/${encodeURIComponent(projectId)}/tests/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tests }),
+  });
+  const accepted = (await handleResponse(response)) as JobAccepted;
+  const completed = await waitForJob(accepted.job_id, onProgress);
+  if (!completed.result_ref) {
+    throw new Error("Test run completed without results");
+  }
+  return completed.result_ref as unknown as TestRunResult;
+}
+
+export interface WatchdogCheck {
+  name: string;
+  status: "healthy" | "degraded" | "critical";
+  detail: string;
+  counts?: Record<string, number>;
+}
+
+export interface WatchdogStatus {
+  service: string;
+  status: "healthy" | "degraded" | "critical";
+  checked_at: string;
+  checks: WatchdogCheck[];
+  alerts: string[];
+  telemetry: {
+    counters: Record<string, number>;
+    histograms: Record<string, { count: number; total_seconds?: number; max_seconds?: number }>;
+    recent_spans: Array<{ name: string; duration_ms: number; status: string; timestamp?: string }>;
+  };
+}
+
+export async function getWatchdogStatus(): Promise<WatchdogStatus> {
+  return request("/watchdog/status", { cache: "no-store" });
+}
+
+export async function triggerWatchdogCheck(): Promise<WatchdogStatus> {
+  return request("/watchdog/check", { method: "POST" });
+}
+
+export interface ApprovalRecord {
+  id: string;
+  project_id: string;
+  project_name: string;
+  requester_name: string;
+  manager_name: string;
+  manager_email?: string | null;
+  summary: string;
+  risk_score: number;
+  risk_level: string;
+  affected_files: string[];
+  affected_tests: string[];
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  decided_at?: string | null;
+  reviewer_note: string;
+  notification_dispatch?: Record<string, { status: string; error?: string }>;
+}
+
+export async function getProjectApprovals(projectId: string): Promise<{ project_id: string; approvals: ApprovalRecord[] }> {
+  return request(`/projects/${encodeURIComponent(projectId)}/approvals`, { cache: "no-store" });
+}
+
+export async function submitApprovalRequest(
+  projectId: string,
+  payload: {
+    requester_name: string;
+    manager_name: string;
+    manager_email?: string;
+    summary: string;
+    risk_score: number;
+    risk_level: string;
+    affected_files: string[];
+    affected_tests: string[];
+  }
+): Promise<ApprovalRecord> {
+  return request(`/projects/${encodeURIComponent(projectId)}/approvals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function decideApproval(
+  projectId: string,
+  approvalId: string,
+  decision: "approved" | "rejected",
+  reviewerNote: string = ""
+): Promise<ApprovalRecord> {
+  return request(`/projects/${encodeURIComponent(projectId)}/approvals/${encodeURIComponent(approvalId)}/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, reviewer_note: reviewerNote }),
+  });
 }

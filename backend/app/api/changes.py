@@ -18,6 +18,7 @@ from app.services.working_copy import (
     reset_baseline,
     revert_file,
     tree_fingerprint,
+    working_diff,
     write_file,
 )
 
@@ -61,6 +62,13 @@ class ChangesResponse(BaseModel):
     summary: ChangeSummaryResponse
     fingerprint: str
     truncated: bool
+
+
+class WorkingDiffResponse(BaseModel):
+    """Unified git diff between the project baseline and current working copy."""
+
+    diff: str
+    has_changes: bool
 
 
 def _root(project_id: str) -> Path:
@@ -140,6 +148,15 @@ def get_changes(project_id: str):
     root = _root(project_id)
     with project_lock(project_id):
         return changes(root)
+
+
+@router.get("/{project_id}/diff", response_model=WorkingDiffResponse)
+def get_working_diff(project_id: str):
+    """Return the unified git diff for all unsaved/edited changes in the working copy."""
+    root = _root(project_id)
+    with project_lock(project_id):
+        diff_text = working_diff(root)
+        return {"diff": diff_text, "has_changes": bool(diff_text.strip())}
 
 
 @router.post("/{project_id}/baseline/reset")

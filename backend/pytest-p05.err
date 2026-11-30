@@ -1,0 +1,55 @@
+Exception in thread job-heartbeat-a9369f1c-0056-4235-ae16-41f496466a8a:
+Traceback (most recent call last):
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1970, in _exec_single_context
+    self.dialect.do_execute(
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\default.py", line 924, in do_execute
+    cursor.execute(statement, parameters)
+sqlite3.OperationalError: no such table: jobs
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\Program Files\Python312\Lib\threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "C:\Program Files\Python312\Lib\threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "C:\Users\dabaa\OneDrive\Desktop\aidevops\backend\app\services\jobs.py", line 239, in renew_lease
+    heartbeat(job.id)
+  File "C:\Users\dabaa\OneDrive\Desktop\aidevops\backend\app\services\jobs.py", line 169, in heartbeat
+    session.execute(update(Job).where(Job.id == job_id, Job.status == "running").values(**values))
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\orm\session.py", line 2306, in execute
+    return self._execute_internal(
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\orm\session.py", line 2191, in _execute_internal
+    result: Result[Any] = compile_state_cls.orm_execute_statement(
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\orm\bulk_persistence.py", line 1617, in orm_execute_statement
+    return super().orm_execute_statement(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\orm\context.py", line 293, in orm_execute_statement
+    result = conn.execute(
+             ^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1421, in execute
+    return meth(
+           ^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\sql\elements.py", line 514, in _execute_on_connection
+    return connection._execute_clauseelement(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1643, in _execute_clauseelement
+    ret = self._execute_context(
+          ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1849, in _execute_context
+    return self._exec_single_context(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1989, in _exec_single_context
+    self._handle_dbapi_exception(
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 2356, in _handle_dbapi_exception
+    raise sqlalchemy_exception.with_traceback(exc_info[2]) from e
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\base.py", line 1970, in _exec_single_context
+    self.dialect.do_execute(
+  File "C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\sqlalchemy\engine\default.py", line 924, in do_execute
+    cursor.execute(statement, parameters)
+sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) no such table: jobs
+[SQL: UPDATE jobs SET lease_expires_at=?, heartbeat_at=? WHERE jobs.id = ? AND jobs.status = ?]
+[parameters: ('2026-11-30T11:29:47.317170+00:00', '2026-11-30T11:29:17.317170+00:00', 'a9369f1c-0056-4235-ae16-41f496466a8a', 'running')]
+(Background on this error at: https://sqlalche.me/e/20/e3q8)

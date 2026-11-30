@@ -1,0 +1,62 @@
+{
+  "title": "RippleGraph Telemetry Overview",
+  "uid": "ripplegraph-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total HTTP Requests",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(ripplegraph_http_requests_total)", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Diff Analyses Run",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(ripplegraph_diff_analyses_total)", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "High / Critical Risk Alerts",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(ripplegraph_high_risk_analyses_total)", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total Impacted Symbols Detected",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "sum(ripplegraph_impacted_entities_total)", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Request Rate (req/s)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (path) (rate(ripplegraph_http_requests_total[1m]))", "legendFormat": "{{path}}", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Average Analysis Latency (ms)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "(rate(ripplegraph_diff_analysis_duration_seconds_sum[1m]) / rate(ripplegraph_diff_analysis_duration_seconds_count[1m])) * 1000",
+          "legendFormat": "Diff Analysis (ms)",
+          "refId": "A"
+        },
+        {
+          "expr": "(rate(ripplegraph_indexing_duration_seconds_sum[1m]) / rate(ripplegraph_indexing_duration_seconds_count[1m])) * 1000",
+          "legendFormat": "AST Indexing (ms)",
+          "refId": "B"
+        }
+      ]
+    }
+  ]
+}

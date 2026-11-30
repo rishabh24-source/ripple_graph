@@ -1,0 +1,94 @@
+................F...........................                             [100%]
+================================== FAILURES ===================================
+_________ test_health_stays_responsive_while_large_repository_indexes _________
+
+local_storage = (Engine(sqlite:///C:/Users/dabaa/AppData/Local/Temp/pytest-of-dabaa/pytest-78/test_health_stays_responsive_w0/projects.db), WindowsPath('C:/Users/dabaa/AppData/Local/Temp/pytest-of-dabaa/pytest-78/test_health_stays_responsive_w0/projects'))
+
+    def test_health_stays_responsive_while_large_repository_indexes(local_storage):
+        contents = io.BytesIO()
+        with zipfile.ZipFile(contents, "w") as archive:
+            for number in range(2_000):
+                archive.writestr(f"package/module_{number:04d}.py", f"def value_{number}():\n    return {number}\n")
+        with TestClient(main.app) as client:
+            project = client.post(
+                "/api/v1/projects/upload",
+                files={"file": ("large.zip", contents.getvalue(), "application/zip")},
+            ).json()
+            accepted = client.post(f"/api/v1/projects/{project['id']}/index")
+            assert accepted.status_code == 202
+            job_id = accepted.json()["job_id"]
+            durations = []
+            job = {"status": "queued"}
+            for _ in range(100):
+                started = time.perf_counter()
+                assert client.get("/api/v1/health").status_code == 200
+                durations.append(time.perf_counter() - started)
+                job = client.get(f"/api/v1/jobs/{job_id}").json()
+                if job["status"] in {"succeeded", "failed"} and len(durations) >= 20:
+                    break
+                time.sleep(0.005)
+            deadline = time.monotonic() + 60
+            while job["status"] not in {"succeeded", "failed"} and time.monotonic() < deadline:
+                time.sleep(0.05)
+                job = client.get(f"/api/v1/jobs/{job_id}").json()
+>           assert job["status"] == "succeeded", job
+E           AssertionError: {'attempts': 1, 'created_at': '2026-11-30T11:27:31.931639+00:00', 'error': None, 'finished_at': None, ...}
+E           assert 'running' == 'succeeded'
+E             
+E             - succeeded
+E             + running
+
+tests\test_foundations.py:228: AssertionError
+============================== warnings summary ===============================
+..\..\..\..\AppData\Roaming\Python\Python312\site-packages\starlette\formparsers.py:12
+  C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\starlette\formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/test_foundations.py: 12 warnings
+  C:\Users\dabaa\AppData\Roaming\Python\Python312\site-packages\httpx\_client.py:690: DeprecationWarning: The 'app' shortcut is now deprecated. Use the explicit style 'transport=WSGITransport(app=...)' instead.
+    warnings.warn(message, DeprecationWarning)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=============================== tests coverage ================================
+_______________ coverage: platform win32, python 3.12.9-final-0 _______________
+
+Name                                  Stmts   Miss Branch BrPart  Cover   Missing
+---------------------------------------------------------------------------------
+app\api\changes.py                      130     81     16      0    34%   67-70, 74-83, 87-93, 100-113, 118-124, 129-135, 140-142, 147-162, 168-219
+app\api\jobs.py                          41     17      8      1    51%   19, 41-58
+app\api\projects.py                     160     58     26      5    60%   51, 80, 92-93, 132, 147-157, 172, 184-194, 208-232, 242, 245-246, 254-255, 283-286, 291-318, 330-354, 365-383
+app\database\database.py                 35      3      8      4    84%   14, 18, 21->26, 38
+app\db_cli.py                            15     10      6      1    29%   10-19, 23
+app\engine\changes.py                    44      5     24      4    81%   27, 34-37, 40->46, 44->41
+app\engine\graph.py                      53      1     20      4    93%   39->41, 41->43, 53, 60->50
+app\engine\indexer.py                    69      1     28      2    97%   52, 74->exit
+app\engine\models.py                     51      2      0      0    96%   26-27
+app\graph\graph_builder.py              277    268    146      0     2%   14-20, 38-54, 65-74, 78-82, 91-753
+app\graph\graph_service.py               57     37      8      0    31%   23, 26-30, 37-39, 46-60, 64, 68, 72-93
+app\impact\change_impact_service.py      58     48     24      0    12%   19-147
+app\impact\diff_parser.py                49      3     24      5    89%   31-32, 34->37, 65->73, 80, 94->23
+app\impact\impact_analyzer.py            32     29     14      0     7%   21-117
+app\impact\symbol_mapper.py              40      1     22      3    94%   25, 86->101, 105->42
+app\indexing\indexing_service.py         66     13     10      3    76%   35-41, 47-48, 56, 60-61, 80, 89-94
+app\indexing\python_parser.py            16      4      0      0    75%   36-53
+app\indexing\symbol_extractor.py         80      8     16      2    88%   10-11, 109, 119, 172-173, 182, 224
+app\ingestion\file_discovery.py          31      5     14      3    82%   35, 44, 56, 62-63
+app\ingestion\git_handler.py             50      7     20      8    79%   15, 20, 23, 27, 43->35, 47, 62, 103
+app\ingestion\repository_loader.py       11      3      6      3    65%   13, 16, 21
+app\ingestion\zip_handler.py             58     10     30      9    78%   24, 33, 44, 48, 54, 57, 62, 73, 83-84
+app\main.py                              44      1      4      0    98%   56
+app\services\job_handlers.py             15      4      0      0    73%   18-21
+app\services\jobs.py                    177     29     46      4    82%   40, 47, 76-85, 125, 144->146, 182-199, 233-234, 250-251
+app\services\project_service.py          81      4      8      1    94%   51, 127-129
+app\services\revision_engine.py          46      2      8      0    96%   47-49
+app\services\working_copy.py            290     34    110     14    87%   43, 52, 68, 87-88, 98, 102->109, 107, 111, 113, 137, 170-172, 270-271, 288, 292-293, 298->296, 344, 366, 379-381, 406-408, 414-435, 469->464, 484-485
+app\storage\layout.py                    53      5      0      0    91%   40, 49, 75-77
+app\worker.py                            18     10      6      1    38%   13-23, 27
+---------------------------------------------------------------------------------
+TOTAL                                  2358    703    668     77    66%
+
+19 files skipped due to complete coverage.
+Required test coverage of 57.0% reached. Total coverage: 65.83%
+=========================== short test summary info ===========================
+FAILED tests/test_foundations.py::test_health_stays_responsive_while_large_repository_indexes
+1 failed, 43 passed, 13 warnings in 146.48s (0:02:26)

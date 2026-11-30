@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ripplegraph-frontend
+  namespace: ripplegraph
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ripplegraph-frontend
+  template:
+    metadata:
+      labels:
+        app: ripplegraph-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: ripplegraph-frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ripplegraph-frontend
+  namespace: ripplegraph
+spec:
+  type: LoadBalancer
+  selector:
+    app: ripplegraph-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080

@@ -505,3 +505,29 @@ def changes(root: Path) -> dict:
         "fingerprint": tree_fingerprint(root),
         "truncated": truncated,
     }
+
+
+def working_diff(root: Path) -> str:
+    """Return the combined unified diff between the project baseline and working tree."""
+    status = git_status(root)
+    chunks: list[str] = []
+    for path in sorted(status):
+        kind = status[path]
+        args = (
+            (
+                "diff",
+                "--no-index",
+                "--no-renames",
+                "-U3",
+                "--",
+                "/dev/null",
+                str(root / path),
+            )
+            if kind == "A"
+            else ("diff", "--no-renames", "-U3", BASELINE_REF, "--", path)
+        )
+        raw = run_git(root, *args, allow_exit_codes=frozenset({0, 1}))
+        text = raw.decode("utf-8", errors="replace").strip()
+        if text:
+            chunks.append(text)
+    return "\n".join(chunks) + ("\n" if chunks else "")

@@ -1,5 +1,5 @@
 from alembic.config import Config
-from sqlalchemy import URL, create_engine, event, make_url, text
+from sqlalchemy import URL, create_engine, event, inspect, make_url, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -35,7 +35,19 @@ SessionLocal = sessionmaker(bind=engine)
 
 def initialise_database():
     if settings.db_auto_migrate:
-        command.upgrade(alembic_config(), "head")
+        cfg = alembic_config()
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        has_version = False
+        if "alembic_version" in tables:
+            with engine.connect() as conn:
+                has_version = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).first() is not None
+        if "projects" in tables and not has_version:
+            # Pre-Alembic database: create any missing tables and stamp at head.
+            Base.metadata.create_all(engine)
+            command.stamp(cfg, "head")
+        else:
+            command.upgrade(cfg, "head")
     else:
         Base.metadata.create_all(engine)
 
@@ -45,7 +57,8 @@ def alembic_config(database_url: str | None = None) -> Config:
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     url = database_url or engine.url.render_as_string(hide_password=False)
-    config.set_main_option("sqlalchemy.url", url)
+    # ConfigParser treats '%' as interpolation syntax; escape '%' before setting the option.
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     return config
 
 

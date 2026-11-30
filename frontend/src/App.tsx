@@ -172,6 +172,14 @@ function App() {
           </div>
 
           <div className="topbar-right">
+            <button
+              type="button"
+              className="environment-label"
+              onClick={() => navigate("/workflow")}
+              style={{ cursor: "pointer" }}
+            >
+              MOBILE DEVOPS &amp; WATCHDOG
+            </button>
             <span className="environment-label">
               PYTHON ENVIRONMENT
             </span>

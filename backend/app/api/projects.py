@@ -29,6 +29,7 @@ from app.services.project_service import (
     initialise_storage,
     list_projects,
 )
+from app.services.test_runner import resolve_test_targets
 from app.services.working_copy import preview_file, project_tree
 from app.storage.layout import get_storage_layout
 
@@ -36,6 +37,12 @@ from app.storage.layout import get_storage_layout
 class AnalyzeDiffRequest(BaseModel):
     diff: str = Field(min_length=1)
     max_depth: int = Field(default=3, ge=1, le=10)
+
+
+class RunTestsRequest(BaseModel):
+    """Validated test names or pytest node IDs to execute in the project's working copy."""
+
+    tests: list[str] = Field(min_length=1, examples=[["test_create_order", "test_quote"]])
 
 router = APIRouter(
     prefix="/api/v1/projects",
@@ -357,7 +364,7 @@ def get_impact_neighborhood(
         ) from error
 
 
-@router.post("/{project_id}/analyze-diff")
+@router.post("/{project_id}/analyze-diff", deprecated=True)
 def analyze_project_diff(
     project_id: str,
     request: AnalyzeDiffRequest,
@@ -384,6 +391,35 @@ def analyze_project_diff(
             status_code=400,
             detail=str(error),
         ) from error
+
+
+@router.post("/{project_id}/tests/run", status_code=202, response_model=JobAccepted)
+def run_project_tests(
+    project_id: str,
+    request: RunTestsRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Queue isolated pytest execution for the selected impacted tests."""
+    if not settings.enable_test_runner:
+        raise HTTPException(status_code=403, detail="Test runner is disabled by configuration")
+    project = get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        root = get_working_copy(project)
+        resolve_test_targets(project_id, root, request.tests)
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    job = enqueue(
+        project_id,
+        "run_tests",
+        {"project_id": project_id, "tests": request.tests},
+        idempotency_key,
+    )
+    return {"job_id": job.id, "status_url": f"/api/v1/jobs/{job.id}"}
 
 
 

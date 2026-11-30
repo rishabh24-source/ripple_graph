@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ripplegraph-backend
+  namespace: ripplegraph
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ripplegraph-backend
+  template:
+    metadata:
+      labels:
+        app: ripplegraph-backend
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: backend
+          image: ripplegraph-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: ripplegraph-config
+            - secretRef:
+                name: ripplegraph-secrets
+          volumeMounts:
+            - name: storage
+              mountPath: /storage
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: ripplegraph-storage-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ripplegraph-backend
+  namespace: ripplegraph
+spec:
+  selector:
+    app: ripplegraph-backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

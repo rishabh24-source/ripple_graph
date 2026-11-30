@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ripplegraph-watchdog
+  namespace: ripplegraph
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ripplegraph-watchdog
+  template:
+    metadata:
+      labels:
+        app: ripplegraph-watchdog
+    spec:
+      containers:
+        - name: watchdog
+          image: ripplegraph-backend:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.watchdog_daemon"]
+          env:
+            - name: WATCHDOG_TARGET_URL
+              value: "http://ripplegraph-backend:8000/api/v1/watchdog/status"
+            - name: WATCHDOG_INTERVAL_SECONDS
+              value: "15"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi

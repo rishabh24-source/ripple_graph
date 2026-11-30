@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ripplegraph-worker
+  namespace: ripplegraph
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ripplegraph-worker
+  template:
+    metadata:
+      labels:
+        app: ripplegraph-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: worker
+          image: ripplegraph-backend:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "app.worker"]
+          envFrom:
+            - configMapRef:
+                name: ripplegraph-config
+            - secretRef:
+                name: ripplegraph-secrets
+          volumeMounts:
+            - name: storage
+              mountPath: /storage
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: ripplegraph-storage-pvc

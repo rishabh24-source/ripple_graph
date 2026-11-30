@@ -4,6 +4,8 @@ from pathlib import PurePosixPath
 
 import networkx as nx
 
+from app.engine.graph import CONFIDENCE_DEFAULTS, graph_summary
+
 # ---------------------------------------------------------
 # Module and import helpers
 # ---------------------------------------------------------
@@ -672,6 +674,37 @@ def build_dependency_graph(index_data: dict) -> nx.DiGraph:
 
         resolved_calls += 1
 
+    # Inheritance edges are explicit so reverse traversal can be configured independently.
+    # Bases are linked only when their static qualified name resolves uniquely; this is the
+    # conservative first step of Python's C3 lookup rather than an unsound name guess.
+    for symbol in symbols:
+        if symbol.get("type") != "class":
+            continue
+        child = get_symbol_node(symbol)
+        for base_name in symbol.get("bases", []):
+            candidates = symbols_by_qualified_name.get(base_name, [])
+            if not candidates and "." not in base_name:
+                candidates = symbols_by_qualified_name.get(
+                    f"{get_module_name(symbol['file'])}.{base_name}", []
+                )
+            base = unique_symbol(candidates)
+            if base:
+                graph.add_edge(
+                    child,
+                    get_symbol_node(base),
+                    relation="INHERITS",
+                    resolution="inheritance",
+                    confidence=0.8,
+                    evidence=[{"file": symbol["file"], "expression": base_name}],
+                )
+
+    dynamic_names = {"getattr", "eval", "exec", "partial", "mock.patch", "import_module"}
+    unresolved_sites = [
+        {"file": call.get("file"), "line": call.get("line"), "expression": call.get("callee"), "reason": "dynamic_call"}
+        for call in calls
+        if call.get("callee") in dynamic_names or str(call.get("callee", "")).endswith(".import_module")
+    ]
+
     # -----------------------------------------------------
     # 6. Graph statistics
     # -----------------------------------------------------
@@ -695,6 +728,17 @@ def build_dependency_graph(index_data: dict) -> nx.DiGraph:
             edge_counts.get(relation, 0) + 1
         )
 
+    # Normalize legacy edges into the graph-v2 contract at one boundary.  Existing clients
+    # retain call_sites while new consumers receive confidence/resolution/evidence everywhere.
+    for _source, _target, attributes in graph.edges(data=True):
+        relation = attributes.get("relation", "unknown")
+        resolution = "import" if relation == "IMPORTS" else "exact"
+        attributes.setdefault("resolution", resolution)
+        attributes.setdefault("confidence", CONFIDENCE_DEFAULTS[resolution])
+        attributes.setdefault("evidence", attributes.get("call_sites", []))
+    graph.graph["version"] = 2
+    graph.graph["unresolved_sites"] = sorted(unresolved_sites, key=lambda item: (item["file"] or "", item["line"] or 0))
+    graph.graph["graph_v2_summary"] = graph_summary(graph)
     graph.graph["statistics"] = {
         "indexed_files": len(files),
         "indexed_symbols": len(symbols),
