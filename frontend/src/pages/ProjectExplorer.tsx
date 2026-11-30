@@ -33,11 +33,22 @@ import {
   type ProjectTreeFile,
   type ProjectTreeNode,
   type Symbol,
+  saveFile,
+  deleteProjectFile,
+  revertProjectFile,
+  ApiError,
 } from "../services/api";
+import { ChangesPanel } from "./ChangesPanel";
 
 import "./ProjectExplorer.css";
 
 const statusLabels = { M: "Modified", A: "Added", D: "Deleted" };
+
+async function sha256(content: string): Promise<string> {
+  const bytes = new TextEncoder().encode(content);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
 
 function filterTree(nodes: ProjectTreeNode[], query: string): ProjectTreeNode[] {
   if (!query) return nodes;
@@ -145,11 +156,15 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
 
   const [graphBuilt, setGraphBuilt] = useState(false);
   const [indexStep, setIndexStep] = useState("");
+  const [jobProgress, setJobProgress] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [indexing, setIndexing] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [baseSha, setBaseSha] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [changesRefresh, setChangesRefresh] = useState(0);
 
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const fileRequest = useRef(0);
@@ -172,6 +187,8 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
       ]);
       if (request === fileRequest.current) {
         setSelectedContent(preview.content);
+        setBaseSha(await sha256(preview.content));
+        setDirty(false);
         setSymbols(structure?.symbols ?? []);
       }
     } catch (err) {
@@ -182,6 +199,31 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
       if (request === fileRequest.current) setPreviewLoading(false);
     }
   }, [projectId]);
+
+  async function persist(overwrite = false) {
+    if (!selectedFile || selectedContent === null || selectedFile.git_status === "D") return;
+    try {
+      const outcome = await saveFile(projectId, selectedFile.path, selectedContent, overwrite ? null : baseSha);
+      setBaseSha(outcome.sha256 ?? await sha256(selectedContent)); setDirty(false); setChangesRefresh((value) => value + 1); void refreshTree();
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        const choice = window.confirm("This file changed elsewhere. OK overwrites it; Cancel reloads it.");
+        if (choice) return persist(true);
+        return selectFile(selectedFile);
+      }
+      setError(reason instanceof Error ? reason.message : "Unable to save file");
+    }
+  }
+
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void persist(); } };
+    window.addEventListener("keydown", shortcut); return () => window.removeEventListener("keydown", shortcut);
+  });
+
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", guard); return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
 
   async function refreshTree() {
     const request = fileRequest.current;
@@ -216,14 +258,15 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
 
     try {
 
-      const result = await indexProject(projectId);
+      const result = await indexProject(projectId, (job) => setJobProgress(job.progress));
 
-      setIndexStatus(result.status);
-      setIndexSummary(result.summary);
+      setIndexStatus("completed");
+      setIndexSummary(result.result_ref?.summary as IndexSummary);
 
       // Auto-build dependency graph right after indexing
       setIndexStep("building");
-      await buildGraph(projectId);
+      setJobProgress(0);
+      await buildGraph(projectId, (job) => setJobProgress(job.progress));
       setGraphBuilt(true);
 
       if (selectedFile?.language === "python" && selectedFile.git_status !== "D") {
@@ -246,6 +289,7 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
     } finally {
       setIndexing(false);
       setIndexStep("");
+      setJobProgress(0);
     }
   }
 
@@ -412,8 +456,8 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
 
             {indexing
               ? indexStep === "building"
-                ? "Building graph…"
-                : "Indexing…"
+                ? `Building graph… ${jobProgress}%`
+                : `Indexing… ${jobProgress}%`
               : "Index & Build Graph"}
           </button>
 
@@ -493,6 +537,10 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
             {selectedFile && selectedFile.size !== null && (
               <small>{selectedFile.size.toLocaleString()} bytes</small>
             )}
+            {dirty && <small>Unsaved</small>}
+            {selectedFile && selectedFile.git_status !== "D" && <button onClick={() => void persist()} aria-label="Save file">Save</button>}
+            {selectedFile && <button onClick={() => void revertProjectFile(projectId, selectedFile.path).then(() => { setChangesRefresh((value) => value + 1); return refreshTree(); })} aria-label="Revert file">Revert</button>}
+            {selectedFile && <button onClick={() => void deleteProjectFile(projectId, selectedFile.path).then(() => { setChangesRefresh((value) => value + 1); return refreshTree(); })} aria-label="Delete file">Delete</button>}
           </div>
 
           {selectedFile && selectedContent !== null ? (
@@ -505,8 +553,9 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
               onMount={(editor) => {
                 editorRef.current = editor;
               }}
+              onChange={(value) => { setSelectedContent(value ?? ""); setDirty(true); }}
               options={{
-                readOnly: true,
+                readOnly: false,
                 minimap: { enabled: false },
                 fontSize: 13,
                 lineNumbers: "on",
@@ -546,6 +595,7 @@ function ProjectWorkspace({ projectId }: { projectId: string }) {
         {/* Symbol panel */}
 
         <aside className="symbol-sidebar">
+          <ChangesPanel projectId={projectId} refreshKey={changesRefresh} onOpen={(path) => { const file = treeFiles(tree).find((item) => item.path === path); if (file) void selectFile(file); }} />
 
           <div className="panel-heading">
             <span>CODE STRUCTURE</span>

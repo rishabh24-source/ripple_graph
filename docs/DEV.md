@@ -29,3 +29,15 @@ New project data lives below `STORAGE_PATH/projects`. Reads remain compatible wi
 TODO: verify the complete backend suite against PostgreSQL in an environment with a running test
 database: `TEST_DATABASE_URL=postgresql+psycopg://user:password@localhost/ripplegraph_test python -m pytest -q --cov`.
 
+## Background workers
+
+Indexing and graph construction are durable jobs. For local development, `WORKER_MODE=inline`
+runs a worker thread with the API. In deployed environments, set `WORKER_MODE=external` for
+both processes and start one or more workers from `backend` with `python -m app.worker`.
+Workers lease jobs, renew progress through heartbeats, retry bounded failures, and recover work
+after an expired lease. `SIGTERM` stops polling and lets the active handler finish.
+
+The job API is available under `/api/v1/jobs`; enqueue endpoints return HTTP 202 and accept an
+`Idempotency-Key` header. Clients can observe `/jobs/{id}/events` with SSE or poll
+`/jobs/{id}` when streaming is unavailable.
+

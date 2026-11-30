@@ -3,10 +3,10 @@
 | Prompt | Status |
 | --- | --- |
 | P00 | done |
-| P01 | todo — PostgreSQL verification pending |
+| P01 | done |
 | P02 | todo |
 | P03 | todo |
-| P04 | todo |
+| P04 | in progress — frontend foundation added; seeded real-backend editing E2E remains to be completed |
 | P05 | todo |
 | P06 | todo |
 | P07 | todo |

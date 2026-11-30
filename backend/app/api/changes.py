@@ -38,6 +38,31 @@ class FileMutationResponse(BaseModel):
     fingerprint: str
 
 
+class ChangeFileResponse(BaseModel):
+    """A single file entry in a deterministic working-tree change summary."""
+
+    path: str
+    status: str
+    added: int
+    deleted: int
+    binary: bool
+
+
+class ChangeSummaryResponse(BaseModel):
+    files: int
+    added: int
+    deleted: int
+
+
+class ChangesResponse(BaseModel):
+    """The public response contract for baseline-versus-working-tree changes."""
+
+    files: list[ChangeFileResponse]
+    summary: ChangeSummaryResponse
+    fingerprint: str
+    truncated: bool
+
+
 def _root(project_id: str) -> Path:
     project = get_project(project_id)
     if not project:
@@ -110,7 +135,7 @@ def restore_file(project_id: str, path: str = Query(..., examples=["src/example.
             raise _error(error) from error
 
 
-@router.get("/{project_id}/changes")
+@router.get("/{project_id}/changes", response_model=ChangesResponse)
 def get_changes(project_id: str):
     root = _root(project_id)
     with project_lock(project_id):

@@ -298,6 +298,22 @@
   color: #8997ad;
 }
 
+.editor-tab button, .changes-panel button {
+  border: 1px solid #365277;
+  background: #13243b;
+  color: #c8ddff;
+  border-radius: 4px;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+
+.changes-panel { border-bottom: 1px solid #263247; max-height: 220px; overflow: auto; }
+.changes-panel .panel-heading { min-height: 38px; }
+.change-file { display: flex; gap: 7px; align-items: center; width: 100%; text-align: left; border: 0 !important; border-radius: 0 !important; background: transparent !important; padding: 7px 12px !important; }
+.change-file b { color: #80e0aa; }.change-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }.change-file small { color: #8997ad; }
+
+button:focus-visible, input:focus-visible { outline: 2px solid #8bb7ff; outline-offset: 2px; }
+
 .code-workspace > section {
   flex: 1;
 }

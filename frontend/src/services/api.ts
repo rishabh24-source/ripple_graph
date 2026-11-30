@@ -1,4 +1,11 @@
-const API_BASE = "http://localhost:8000/api/v1";
+import { request } from "./http";
+import type { ChangesResponse, FileMutationResponse } from "./openapi";
+
+type Changes = ChangesResponse;
+type FileMutation = FileMutationResponse;
+
+const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000/api/v1";
+export { ApiError } from "./http";
 
 export interface Project {
     id: string;
@@ -135,18 +142,70 @@ export interface IndexSummary {
     total_calls: number;
 }
 
+export interface Job {
+    id: string;
+    project_id: string;
+    kind: string;
+    status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+    progress: number;
+    message: string | null;
+    result_ref: Record<string, unknown> | null;
+    error: { message?: string } | null;
+}
+
+interface JobAccepted { job_id: string; status_url: string }
+
+export async function waitForJob(
+    jobId: string,
+    onProgress?: (job: Job) => void
+): Promise<Job> {
+    const terminal = new Set(["succeeded", "failed", "cancelled"]);
+    const inspect = (job: Job): Job | null => {
+        onProgress?.(job);
+        if (!terminal.has(job.status)) return null;
+        if (job.status !== "succeeded") {
+            throw new Error(job.error?.message || job.message || `Job ${job.status}`);
+        }
+        return job;
+    };
+    const poll = async (): Promise<Job> => {
+        while (true) {
+            const response = await fetch(`${API_BASE}/jobs/${jobId}`, { cache: "no-store" });
+            const job = await handleResponse(response) as Job;
+            const done = inspect(job);
+            if (done) return done;
+            await new Promise((resolve) => window.setTimeout(resolve, 500));
+        }
+    };
+    if (!("EventSource" in window)) return poll();
+    return new Promise<Job>((resolve, reject) => {
+        const source = new EventSource(`${API_BASE}/jobs/${jobId}/events`);
+        source.addEventListener("progress", (event) => {
+            try {
+                const done = inspect(JSON.parse((event as MessageEvent).data) as Job);
+                if (done) { source.close(); resolve(done); }
+            } catch (error) { source.close(); reject(error); }
+        });
+        source.onerror = () => {
+            source.close();
+            poll().then(resolve, reject);
+        };
+    });
+}
+
 export async function getProject(id: string): Promise<Project> {
     const response = await fetch(`${API_BASE}/projects/${id}`);
     return handleResponse(response);
 }
 
-export async function indexProject(id: string) {
+export async function indexProject(id: string, onProgress?: (job: Job) => void) {
     const response = await fetch(
         `${API_BASE}/projects/${id}/index`,
         { method: "POST" }
     );
 
-    return handleResponse(response);
+    const accepted = await handleResponse(response) as JobAccepted;
+    return waitForJob(accepted.job_id, onProgress);
 }
 
 export async function getIndexStatus(id: string) {
@@ -275,11 +334,12 @@ export async function analyzeDiff(
   return handleResponse(response);
 }
 
-export async function buildGraph(id: string) {
+export async function buildGraph(id: string, onProgress?: (job: Job) => void) {
   const response = await fetch(`${API_BASE}/projects/${id}/graph`, {
     method: "POST",
   });
-  return handleResponse(response);
+  const accepted = await handleResponse(response) as JobAccepted;
+  return waitForJob(accepted.job_id, onProgress);
 }
 
 // ─── Graph Visualization Types ──────────────────────────────────────────────
@@ -331,4 +391,28 @@ export async function analyzeSymbolImpact(
     `${API_BASE}/projects/${id}/impact-neighborhood?${params.toString()}`
   );
   return handleResponse(response);
+}
+
+export type { Changes, FileMutation };
+
+export async function saveFile(id: string, path: string, content: string, baseSha256: string | null, signal?: AbortSignal): Promise<FileMutation> {
+  return request(`/projects/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content, base_sha256: baseSha256 }),
+  }, signal);
+}
+
+export async function deleteProjectFile(id: string, path: string): Promise<FileMutation> {
+  return request(`/projects/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+}
+
+export async function revertProjectFile(id: string, path: string): Promise<FileMutation> {
+  return request(`/projects/${encodeURIComponent(id)}/file/revert?path=${encodeURIComponent(path)}`, { method: "POST" });
+}
+
+export async function getChanges(id: string, signal?: AbortSignal): Promise<Changes> {
+  return request(`/projects/${encodeURIComponent(id)}/changes`, { cache: "no-store" }, signal);
+}
+
+export async function resetBaseline(id: string): Promise<{ status: string }> {
+  return request(`/projects/${encodeURIComponent(id)}/baseline/reset`, { method: "POST" });
 }
