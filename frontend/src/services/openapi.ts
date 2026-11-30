@@ -1,5 +1,9 @@
 /** Generated from FastAPI's OpenAPI schema; do not edit manually. */
+export type AiBriefingRequest = { "analysis_result": {  }; "diff": string };
+export type AlertDispatchRequest = { "analysis_result": {  }; "discord_webhook_url"?: string | null; "email_recipients"?: Array<string>; "generic_webhook_url"?: string | null; "github_pr"?: number | null; "github_repo"?: string | null; "slack_webhook_url"?: string | null };
 export type AnalyzeDiffRequest = { "diff": string; "max_depth"?: number };
+export type ApprovalCreateRequest = { "affected_files"?: Array<string>; "affected_tests"?: Array<string>; "manager_email"?: string | null; "manager_name"?: string; "requester_name"?: string; "risk_level"?: string; "risk_score"?: number; "summary": string };
+export type ApprovalDecisionRequest = { "decision": "approved" | "rejected"; "reviewer_note"?: string };
 export type Body_compare_zip_api_v1_projects__project_id__compare_post = { "file": string };
 export type Body_upload_project_api_v1_projects_upload_post = { "file": string };
 export type ChangeFileResponse = { "added": number; "binary": boolean; "deleted": number; "path": string; "status": string };
@@ -7,8 +11,15 @@ export type ChangesResponse = { "files": Array<ChangeFileResponse>; "fingerprint
 export type ChangeSummaryResponse = { "added": number; "deleted": number; "files": number };
 export type FileMutationResponse = { "fingerprint": string; "path": string; "sha256"?: string | null; "status": string };
 export type FileWriteRequest = { "base_sha256"?: string | null; "content": string };
+export type GenerateTestsRequest = { "analysis_result": {  }; "diff": string };
 export type GitImportRequest = { "repository_url": string };
 export type HTTPValidationError = { "detail"?: Array<ValidationError> };
 export type JobAccepted = { "job_id": string; "status_url": string };
 export type JobResponse = { "attempts": number; "created_at": string; "error": {  } | null; "finished_at": string | null; "id": string; "kind": string; "max_attempts": number; "message": string | null; "params": {  }; "progress": number; "project_id": string; "result_ref": {  } | null; "started_at": string | null; "status": "queued" | "running" | "succeeded" | "failed" | "cancelled" };
+export type RunTestsRequest = { "tests": Array<string> };
+export type SuggestFixRequest = { "caller_file": string; "caller_name": string; "diff": string; "line_end"?: number; "line_start"?: number };
+export type TestNotificationRequest = { "channel": string; "project_name"?: string; "target": string };
 export type ValidationError = { "loc": Array<string | number>; "msg": string; "type": string };
+export type WatchdogCheckItem = { "counts"?: {  } | null; "detail": string; "name": string; "status": string };
+export type WatchdogStatusResponse = { "alerts": Array<string>; "checked_at": string; "checks": Array<WatchdogCheckItem>; "service": string; "status": string; "telemetry": {  } };
+export type WorkingDiffResponse = { "diff": string; "has_changes": boolean };
