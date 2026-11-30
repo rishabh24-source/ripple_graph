@@ -11,3 +11,6 @@ python-dotenv
 pytest
 httpx
 networkx
+alembic>=1.14
+pytest-cov>=6.0
+ruff>=0.8

@@ -116,7 +116,8 @@ def test_migration_upgrade_and_downgrade(tmp_path):
 def test_readiness_and_existing_health(local_storage, monkeypatch):
     engine, _ = local_storage
     with TestClient(main.app) as client:
-        assert set(inspect(engine).get_table_names()) == {
+        application_tables = set(inspect(engine).get_table_names()) - {"alembic_version"}
+        assert application_tables == {
             "projects", "index_runs", "analyses", "suggestions", "revisions"
         }
         response = client.get("/api/v1/health/ready")
