@@ -5,16 +5,16 @@ from pathlib import Path
 import networkx as nx
 from networkx.readwrite import json_graph
 
-from app.indexing.indexing_service import INDEX_ROOT
 from app.graph.graph_builder import build_dependency_graph
+from app.storage.layout import get_storage_layout
 
 
 def save_graph(project_id: str, graph: nx.DiGraph) -> Path:
-    graph_dir = INDEX_ROOT / project_id
+    graph_path = get_storage_layout().graph(project_id)
+    graph_dir = graph_path.parent
     graph_dir.mkdir(parents=True, exist_ok=True)
 
-    graph_path = graph_dir / "graph.json"
-    temporary_path = graph_dir / "graph.tmp"
+    temporary_path = graph_path.with_suffix(".tmp")
 
     graph_data = json_graph.node_link_data(graph)
 
@@ -27,7 +27,7 @@ def save_graph(project_id: str, graph: nx.DiGraph) -> Path:
 
 
 def load_graph(project_id: str) -> nx.DiGraph:
-    graph_path = INDEX_ROOT / project_id / "graph.json"
+    graph_path = get_storage_layout().existing_graph(project_id)
 
     if not graph_path.exists():
         raise FileNotFoundError("Dependency graph has not been built yet.")
@@ -39,7 +39,7 @@ def load_graph(project_id: str) -> nx.DiGraph:
 
 
 def build_and_save_graph(project_id: str) -> dict:
-    index_path = INDEX_ROOT / project_id / "index.json"
+    index_path = get_storage_layout().existing_index(project_id)
 
     if not index_path.exists():
         raise FileNotFoundError("Index this project before building its graph.")

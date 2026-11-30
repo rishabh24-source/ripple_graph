@@ -1,7 +1,6 @@
 
 import re
 
-
 HUNK_PATTERN = re.compile(
     r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
 )

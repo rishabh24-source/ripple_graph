@@ -3,7 +3,6 @@ import ipaddress
 import os
 import socket
 import subprocess
-
 from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 

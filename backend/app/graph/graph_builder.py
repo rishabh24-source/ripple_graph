@@ -1,9 +1,8 @@
 
 import ast
-import networkx as nx
-
 from pathlib import PurePosixPath
 
+import networkx as nx
 
 # ---------------------------------------------------------
 # Module and import helpers

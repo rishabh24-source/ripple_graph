@@ -52,6 +52,7 @@ function App() {
   }
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Fetch results synchronize local state with the API.
     loadProjects();
   }, []);
 

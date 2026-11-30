@@ -1,5 +1,5 @@
 
-from pydantic import BaseModel, HttpUrl, Field
+from pydantic import BaseModel, HttpUrl
 
 
 class GitImportRequest(BaseModel):

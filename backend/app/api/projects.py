@@ -1,46 +1,40 @@
 
 import uuid
-
-from pydantic import BaseModel, Field
-
-from app.impact.change_impact_service import analyze_code_change
-
-from app.impact.impact_analyzer import analyze_symbol_impact
-
 from pathlib import Path
 
+from fastapi import (
+    APIRouter,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+)
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from app.config import settings
 from app.graph.graph_service import (
     build_and_save_graph,
     load_graph,
 )
-
-from fastapi import (
-    APIRouter,
-    UploadFile,
-    File,
-    HTTPException,
-)
-
-from fastapi import Query
-from starlette.concurrency import run_in_threadpool
-
+from app.impact.change_impact_service import analyze_code_change
+from app.impact.impact_analyzer import analyze_symbol_impact
 from app.indexing.indexing_service import (
     index_repository,
     load_index,
 )
-
 from app.schemas.project import GitImportRequest
-from app.config import settings
 from app.services.project_service import (
     get_project,
     get_working_copy,
-    list_projects,
     import_git,
     import_zip,
-    UPLOAD_ROOT,
     initialise_storage,
+    list_projects,
 )
 from app.services.working_copy import preview_file, project_tree
+from app.storage.layout import get_storage_layout
+
 
 class AnalyzeDiffRequest(BaseModel):
     diff: str = Field(min_length=1)
@@ -62,7 +56,7 @@ async def upload_project(file: UploadFile = File(...)):
             detail="Please upload a ZIP file"
         )
 
-    temporary_path = UPLOAD_ROOT / f"{uuid.uuid4()}.zip"
+    temporary_path = get_storage_layout().uploads / f"{uuid.uuid4()}.zip"
 
     try:
         size = 0
@@ -102,7 +96,7 @@ async def upload_project(file: UploadFile = File(...)):
         raise HTTPException(
             status_code=400,
             detail=str(error)
-        )
+        ) from error
 
     finally:
         temporary_path.unlink(missing_ok=True)
@@ -124,7 +118,7 @@ def import_git_repository(request: GitImportRequest):
         raise HTTPException(
             status_code=400,
             detail=str(error)
-        )
+        ) from error
 
 
 @router.get("")
@@ -194,7 +188,7 @@ def start_project_indexing(project_id: str):
         raise HTTPException(
             status_code=400,
             detail=str(error)
-        )
+        ) from error
 
 
 @router.get("/{project_id}/index")
@@ -307,7 +301,7 @@ def create_project_graph(project_id: str):
         raise HTTPException(
             status_code=404,
             detail=str(error),
-        )
+        ) from error
 
 
 @router.get("/{project_id}/graph")
@@ -342,7 +336,7 @@ def get_project_graph(project_id: str):
         raise HTTPException(
             status_code=404,
             detail=str(error),
-        )
+        ) from error
 
 
 @router.get("/{project_id}/impact-neighborhood")
@@ -372,13 +366,13 @@ def get_impact_neighborhood(
         raise HTTPException(
             status_code=404,
             detail=str(error),
-        )
+        ) from error
 
     except ValueError as error:
         raise HTTPException(
             status_code=404,
             detail=str(error),
-        )
+        ) from error
 
 
 @router.post("/{project_id}/analyze-diff")
@@ -401,13 +395,13 @@ def analyze_project_diff(
         raise HTTPException(
             status_code=404,
             detail=str(error),
-        )
+        ) from error
 
     except ValueError as error:
         raise HTTPException(
             status_code=400,
             detail=str(error),
-        )
+        ) from error
 
 
 

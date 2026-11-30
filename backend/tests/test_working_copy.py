@@ -3,7 +3,13 @@ import subprocess
 
 import pytest
 
-from app.services.working_copy import BASELINE_REF, ensure_working_copy, preview_file, run_git
+from app.services.working_copy import (
+    BASELINE_REF,
+    ensure_working_copy,
+    preview_file,
+    run_git,
+    tree_fingerprint,
+)
 
 
 def test_snapshot_preserves_git_head_without_importing_local_config(tmp_path):
@@ -43,3 +49,26 @@ def test_preview_blocks_symlink_outside_working_copy(tmp_path):
 
     with pytest.raises(ValueError, match="Invalid file path"):
         preview_file(source, "link/private.py")
+
+
+def test_tree_fingerprint_is_stable_and_tracks_all_working_tree_changes(tmp_path):
+    root = tmp_path / "working"
+    root.mkdir()
+    run_git(root, "init", "--template=")
+    (root / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    (root / "tracked.py").write_text("one\n", encoding="utf-8")
+    run_git(root, "add", "--all")
+
+    original = tree_fingerprint(root)
+    assert tree_fingerprint(root) == original
+    (root / "ignored.txt").write_text("ignored", encoding="utf-8")
+    assert tree_fingerprint(root) == original
+
+    (root / "tracked.py").write_text("two\n", encoding="utf-8")
+    edited = tree_fingerprint(root)
+    assert edited != original
+    (root / "tracked.py").rename(root / "renamed.py")
+    renamed = tree_fingerprint(root)
+    assert renamed != edited
+    (root / "renamed.py").unlink()
+    assert tree_fingerprint(root) != renamed

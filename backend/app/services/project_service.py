@@ -1,57 +1,48 @@
 import json
 import shutil
 import uuid
-
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.config import settings
-from app.database.database import SessionLocal
-from app.database.models import Project
-from app.ingestion.zip_handler import extract_zip
+from app.database import database
+from app.database.models import Project, Revision
+from app.database.repositories import find_project, find_projects, save_project, save_revision
 from app.ingestion.git_handler import clone_repository
 from app.ingestion.repository_loader import validate_python_repository
-from app.services.working_copy import ensure_working_copy
-
-
-STORAGE_ROOT = settings.storage_path.resolve()
-REPOSITORY_ROOT = STORAGE_ROOT / "repositories"
-UPLOAD_ROOT = STORAGE_ROOT / "uploads"
+from app.ingestion.zip_handler import extract_zip
+from app.services.working_copy import ensure_working_copy, tree_fingerprint
+from app.storage.layout import get_storage_layout
 
 
 def initialise_storage():
-    REPOSITORY_ROOT.mkdir(parents=True, exist_ok=True)
-    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    layout = get_storage_layout()
+    layout.projects.mkdir(parents=True, exist_ok=True)
+    layout.uploads.mkdir(parents=True, exist_ok=True)
 
 
 def save_metadata(project: dict):
-    with SessionLocal.begin() as session:
-        session.merge(Project(**project))
+    save_project(project)
 
 
 def get_project(project_id: str):
-    with SessionLocal() as session:
-        project = session.get(Project, project_id)
-        return project.as_metadata() if project else None
+    return find_project(project_id)
 
 
 def list_projects():
-    with SessionLocal() as session:
-        projects = session.scalars(select(Project).order_by(Project.created_at.desc()))
-        return [project.as_metadata() for project in projects]
+    return find_projects()
 
 
 def import_legacy_metadata():
-    with SessionLocal.begin() as session:
+    layout = get_storage_layout()
+    with database.SessionLocal.begin() as session:
         dialect = session.get_bind().dialect.name
         insert = postgres_insert if dialect == "postgresql" else sqlite_insert
 
-        for path in REPOSITORY_ROOT.glob("*/project.json"):
+        for path in layout.legacy_metadata_paths():
             if session.get(Project, path.parent.name) is not None:
                 continue
 
@@ -66,9 +57,10 @@ def import_legacy_metadata():
 
 
 def get_working_copy(project: dict) -> Path:
+    layout = get_storage_layout()
     return ensure_working_copy(
         Path(project["repository_path"]),
-        REPOSITORY_ROOT / project["id"] / "working",
+        layout.existing_working(project["id"]),
     )
 
 
@@ -89,12 +81,20 @@ def register_project(
         "status": "imported",
         "indexing_status": "pending",
         "repository_path": str(repository_path),
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "statistics": details["inventory"]
     }
 
-    get_working_copy(project)
     save_metadata(project)
+    working = get_working_copy(project)
+    fingerprint = tree_fingerprint(working)
+    for kind in ("baseline", "working"):
+        save_revision(Revision(
+            id=f"{project_id}:{kind}",
+            project_id=project_id,
+            kind=kind,
+            fingerprint=fingerprint,
+        ))
 
     return project
 
@@ -104,8 +104,9 @@ def import_zip(archive_path: Path):
 
     project_id = str(uuid.uuid4())
 
-    project_dir = REPOSITORY_ROOT / project_id
-    extraction_dir = project_dir / "extracted"
+    layout = get_storage_layout()
+    project_dir = layout.project(project_id)
+    extraction_dir = layout.source(project_id)
 
     project_dir.mkdir(parents=True)
 
@@ -133,8 +134,9 @@ def import_git(repository_url: str):
 
     project_id = str(uuid.uuid4())
 
-    project_dir = REPOSITORY_ROOT / project_id
-    repository_path = project_dir / "repository"
+    layout = get_storage_layout()
+    project_dir = layout.project(project_id)
+    repository_path = layout.source(project_id)
 
     project_dir.mkdir(parents=True)
 

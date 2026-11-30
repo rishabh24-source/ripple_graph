@@ -1,8 +1,10 @@
+from alembic.config import Config
 from sqlalchemy import URL, create_engine, event, make_url, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import settings
+from alembic import command
+from app.config import BACKEND_ROOT, settings
 from app.database.models import Base
 
 
@@ -32,7 +34,19 @@ SessionLocal = sessionmaker(bind=engine)
 
 
 def initialise_database():
-    Base.metadata.create_all(engine)
+    if settings.db_auto_migrate:
+        command.upgrade(alembic_config(), "head")
+    else:
+        Base.metadata.create_all(engine)
+
+
+def alembic_config(database_url: str | None = None) -> Config:
+    """Build Alembic configuration independent of the process working directory."""
+    config = Config(str(BACKEND_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    url = database_url or engine.url.render_as_string(hide_password=False)
+    config.set_main_option("sqlalchemy.url", url)
+    return config
 
 
 def check_database():

@@ -3,6 +3,7 @@ uvicorn[standard]
 pydantic
 pydantic-settings
 sqlalchemy
+alembic>=1.14
 psycopg[binary]
 aiosqlite
 python-multipart

@@ -1,0 +1,9 @@
+[run]
+branch = True
+source = app
+
+[report]
+fail_under = 57
+show_missing = True
+skip_covered = True
+

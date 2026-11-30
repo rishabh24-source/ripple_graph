@@ -1,31 +1,21 @@
 
 import json
-
-from datetime import datetime, timezone
-
-from app.services.project_service import (
-    STORAGE_ROOT,
-    get_project,
-    get_working_copy,
-    save_metadata,
-)
-
-from app.ingestion.file_discovery import discover_files
+from datetime import UTC, datetime
 
 from app.indexing.python_parser import PythonParser
 from app.indexing.symbol_extractor import extract_symbols
-
-
-INDEX_ROOT = STORAGE_ROOT / "indexes"
+from app.ingestion.file_discovery import discover_files
+from app.services.project_service import get_project, get_working_copy, save_metadata
+from app.storage.layout import get_storage_layout
 
 
 def save_index(project_id: str, index_data: dict):
 
-    index_dir = INDEX_ROOT / project_id
+    index_path = get_storage_layout().index(project_id)
+    index_dir = index_path.parent
     index_dir.mkdir(parents=True, exist_ok=True)
 
-    index_path = index_dir / "index.json"
-    temporary_path = index_dir / "index.json.tmp"
+    temporary_path = index_path.with_suffix(".json.tmp")
 
     temporary_path.write_text(
         json.dumps(index_data, indent=2),
@@ -37,7 +27,7 @@ def save_index(project_id: str, index_data: dict):
 
 def load_index(project_id: str):
 
-    index_path = INDEX_ROOT / project_id / "index.json"
+    index_path = get_storage_layout().existing_index(project_id)
 
     if not index_path.exists():
         return None
@@ -112,7 +102,7 @@ def index_repository(project_id: str):
 
     index_data = {
         "project_id": project_id,
-        "indexed_at": datetime.now(timezone.utc).isoformat(),
+        "indexed_at": datetime.now(UTC).isoformat(),
 
         "summary": {
             "total_files": inventory["total_files"],

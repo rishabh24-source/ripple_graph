@@ -1,8 +1,8 @@
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = PROJECT_ROOT / "backend"
@@ -17,16 +17,52 @@ class Settings(BaseSettings):
     )
 
     database_url: str | None = None
+    db_auto_migrate: bool = True
+    environment: Literal["dev", "test", "prod"] = "dev"
     storage_path: Path = PROJECT_ROOT / "storage"
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
     max_upload_mb: int = Field(default=100, gt=0)
+    max_edit_mb: int = Field(default=1, gt=0)
+    worker_mode: Literal["inline", "external"] = "inline"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_json: bool = False
+    public_base_url: AnyHttpUrl = "http://localhost:8000"
+    retention_days: int = Field(default=30, ge=1)
+    jwt_secret: SecretStr = SecretStr("change-me")
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_minutes: int = Field(default=30, ge=1)
     llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_base_url: AnyHttpUrl | None = None
+    llm_timeout_seconds: int = Field(default=60, ge=1)
     llm_api_key: SecretStr | None = None
-    embedding_model: str | None = None
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_batch_size: int = Field(default=32, ge=1)
+    runner_timeout_seconds: int = Field(default=300, ge=1)
+    runner_memory_mb: int = Field(default=1024, ge=64)
+
+    @model_validator(mode="after")
+    def validate_production_safety(self) -> "Settings":
+        """Fail closed because insecure production defaults expose data and signing keys."""
+        if self.environment == "prod":
+            secret = self.jwt_secret.get_secret_value().strip()
+            if not secret or secret == "change-me":
+                raise ValueError("JWT_SECRET must be set to a non-default value in prod")
+            if "*" in self.cors_origins:
+                raise ValueError("CORS_ORIGINS must not contain '*' in prod")
+            if self.llm_provider and (
+                self.llm_api_key is None or not self.llm_api_key.get_secret_value().strip()
+            ):
+                raise ValueError("LLM_API_KEY must be set when LLM_PROVIDER is enabled in prod")
+        return self
 
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def max_edit_bytes(self) -> int:
+        return self.max_edit_mb * 1024 * 1024
 
 
 settings = Settings()

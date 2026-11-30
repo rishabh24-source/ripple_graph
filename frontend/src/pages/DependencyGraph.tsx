@@ -288,28 +288,31 @@ function InspectorPanel({
   onDrillIntoFile: (fileNode: GraphNode) => void;
   onFocusSymbol: (symNode: GraphNode) => void;
 }) {
-  if (!node) return null;
-
-  const isFile = node.node_type === "file";
-  const color = SYM_COLOR[node.symbol_type || ""] || (isFile ? "#64748b" : "#3b82f6");
-  const badge = isFile ? "file" : SYM_BADGE[node.symbol_type || ""] || node.symbol_type;
+  const isFile = node?.node_type === "file";
+  const symbolType = node?.symbol_type || "";
+  const color = SYM_COLOR[symbolType] || (isFile ? "#64748b" : "#3b82f6");
+  const badge = isFile ? "file" : SYM_BADGE[symbolType] || symbolType;
 
   // Compute incoming & outgoing callers
   const nodeMap = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
   const incomingCallers = useMemo(() => {
+    if (!node) return [];
     return allEdges
       .filter((e) => e.target === node.id && (e.relation === "CALLS" || e.relation === "IMPORTS"))
       .map((e) => ({ edge: e, node: nodeMap.get(e.source) }))
       .filter((x): x is { edge: GraphEdge; node: GraphNode } => Boolean(x.node));
-  }, [allEdges, node.id, nodeMap]);
+  }, [allEdges, node, nodeMap]);
 
   const outgoingCallees = useMemo(() => {
+    if (!node) return [];
     return allEdges
       .filter((e) => e.source === node.id && (e.relation === "CALLS" || e.relation === "IMPORTS"))
       .map((e) => ({ edge: e, node: nodeMap.get(e.target) }))
       .filter((x): x is { edge: GraphEdge; node: GraphNode } => Boolean(x.node));
-  }, [allEdges, node.id, nodeMap]);
+  }, [allEdges, node, nodeMap]);
+
+  if (!node) return null;
 
   return (
     <aside className="gn-inspector">
@@ -906,7 +909,7 @@ function GraphExplorerCanvas({
     setRfEdges(edges);
     const timer = setTimeout(() => fitView({ padding: 0.15, duration: 400 }), 100);
     return () => clearTimeout(timer);
-  }, [buildGraphModel, fitView]);
+  }, [buildGraphModel, fitView, setRfEdges, setRfNodes]);
 
   // Node clicks
   const handleNodeClick = useCallback(
@@ -1312,6 +1315,7 @@ export default function DependencyGraph() {
 
   useEffect(() => {
     if (!projectId) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- A route change starts a new asynchronous request.
     setLoading(true);
     setError("");
 

@@ -1,10 +1,9 @@
 
-from app.indexing.indexing_service import load_index
 from app.graph.graph_service import load_graph
-
 from app.impact.diff_parser import parse_unified_diff
-from app.impact.symbol_mapper import map_changed_lines_to_symbols
 from app.impact.impact_analyzer import analyze_symbol_impact
+from app.impact.symbol_mapper import map_changed_lines_to_symbols
+from app.indexing.indexing_service import load_index
 
 
 def analyze_code_change(

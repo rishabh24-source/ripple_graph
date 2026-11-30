@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import shutil
@@ -8,7 +9,6 @@ import tokenize
 from pathlib import Path, PureWindowsPath
 
 from app.ingestion.file_discovery import EXCLUDED_DIRECTORIES, EXCLUDED_FILES
-
 
 BASELINE_REF = "refs/ripplegraph/baseline"
 MAX_PREVIEW_BYTES = 1024 * 1024
@@ -148,13 +148,50 @@ def git_status(root: Path) -> dict[str, str]:
     ).split(b"\0")
     statuses = {
         os.fsdecode(path): kind.decode("ascii") if kind in {b"A", b"D"} else "M"
-        for kind, path in zip(fields[0:-1:2], fields[1:-1:2])
+        for kind, path in zip(fields[0:-1:2], fields[1:-1:2], strict=False)
     }
     for path in run_git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
         if path:
             name = os.fsdecode(path)
             statuses[name] = "M" if statuses.get(name) == "D" else "A"
     return statuses
+
+
+def tree_fingerprint(root: Path) -> str:
+    """Hash tracked and untracked working content without including ignored files."""
+    tracked: dict[str, tuple[bytes, bytes]] = {}
+    for record in run_git(root, "ls-files", "-s", "-z").split(b"\0"):
+        if not record:
+            continue
+        metadata, path = record.split(b"\t", 1)
+        mode, blob, _stage = metadata.split(b" ", 2)
+        tracked[os.fsdecode(path)] = (mode, blob)
+
+    untracked = {
+        os.fsdecode(path)
+        for path in run_git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+        if path
+    }
+    digest = hashlib.sha256()
+    for relative in sorted(set(tracked) | untracked):
+        path = root / relative
+        digest.update(relative.encode("utf-8", errors="surrogateescape"))
+        digest.update(b"\0")
+        if relative in tracked:
+            mode, blob = tracked[relative]
+            digest.update(mode + b" " + blob + b"\0")
+        else:
+            digest.update(b"untracked\0")
+        if path.is_file() and not path.is_symlink():
+            file_digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    file_digest.update(chunk)
+            digest.update(file_digest.digest())
+        else:
+            digest.update(b"deleted")
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def project_tree(root: Path) -> list[dict]:

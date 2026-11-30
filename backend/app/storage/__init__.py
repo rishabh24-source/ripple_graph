@@ -1,0 +1,2 @@
+"""Storage path abstractions."""
+

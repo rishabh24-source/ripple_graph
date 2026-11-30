@@ -1,38 +1,45 @@
 import io
 import json
+import os
 import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import inspect
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from alembic import command
 from app import main
-from app.api import projects
 from app.config import Settings, settings
 from app.database import database
-from app.indexing import indexing_service
+from app.database.models import Base
 from app.services import project_service
 from app.services.working_copy import BASELINE_REF, MAX_PREVIEW_BYTES, run_git
+from app.storage.layout import StorageLayout
 
 
 @pytest.fixture
 def local_storage(tmp_path, monkeypatch):
-    engine = database.create_database_engine(f"sqlite:///{(tmp_path / 'projects.db').as_posix()}")
-    repositories = tmp_path / "repositories"
-    uploads = tmp_path / "uploads"
+    database_url = os.getenv("TEST_DATABASE_URL") or (
+        f"sqlite:///{(tmp_path / 'projects.db').as_posix()}"
+    )
+    engine = database.create_database_engine(database_url)
+    repositories = tmp_path / "projects"
+    Base.metadata.drop_all(engine)
 
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(main, "engine", engine)
-    monkeypatch.setattr(project_service, "SessionLocal", sessionmaker(bind=engine))
-    monkeypatch.setattr(project_service, "REPOSITORY_ROOT", repositories)
-    monkeypatch.setattr(project_service, "UPLOAD_ROOT", uploads)
-    monkeypatch.setattr(projects, "UPLOAD_ROOT", uploads)
-    monkeypatch.setattr(indexing_service, "INDEX_ROOT", tmp_path / "indexes")
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(settings, "storage_path", tmp_path)
+    monkeypatch.setattr(settings, "db_auto_migrate", False)
 
     yield engine, repositories
     engine.dispose()
+    cleanup_engine = database.create_database_engine(database_url)
+    Base.metadata.drop_all(cleanup_engine)
+    cleanup_engine.dispose()
 
 
 def test_settings_load_env_file(tmp_path):
@@ -53,11 +60,64 @@ def test_settings_load_env_file(tmp_path):
     assert configured.embedding_model == "example-model"
 
 
+def test_production_settings_reject_weak_secrets_and_wildcard_cors():
+    with pytest.raises(ValidationError, match="JWT_SECRET"):
+        Settings(environment="prod", cors_origins=["https://ui.example.test"])
+    with pytest.raises(ValidationError, match="CORS_ORIGINS"):
+        Settings(environment="prod", jwt_secret="strong-secret", cors_origins=["*"])
+    with pytest.raises(ValidationError, match="LLM_API_KEY"):
+        Settings(
+            environment="prod",
+            jwt_secret="strong-secret",
+            cors_origins=["https://ui.example.test"],
+            llm_provider="openai",
+        )
+    configured = Settings(
+        environment="prod",
+        jwt_secret="strong-secret",
+        cors_origins=["https://ui.example.test"],
+    )
+    assert configured.environment == "prod"
+    assert configured.max_edit_bytes == 1024 * 1024
+
+
+def test_storage_layout_prefers_canonical_and_reads_legacy(tmp_path):
+    layout = StorageLayout(tmp_path)
+    legacy = layout.legacy_indexes / "legacy" / "index.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("{}", encoding="utf-8")
+    assert layout.existing_index("legacy") == legacy
+
+    canonical = layout.index("legacy")
+    canonical.parent.mkdir(parents=True)
+    canonical.write_text("{}", encoding="utf-8")
+    assert layout.existing_index("legacy") == canonical
+    assert layout.vectors("legacy", "rev") == tmp_path / "projects/legacy/vectors/rev"
+    assert layout.run("legacy", "run") == tmp_path / "projects/legacy/runs/run"
+
+
+def test_migration_upgrade_and_downgrade(tmp_path):
+    database_url = os.getenv("TEST_DATABASE_URL") or (
+        f"sqlite:///{(tmp_path / 'migration.db').as_posix()}"
+    )
+    config = database.alembic_config(database_url)
+    migration_engine = database.create_database_engine(database_url)
+    command.downgrade(config, "base")
+    command.upgrade(config, "head")
+    assert set(inspect(migration_engine).get_table_names()) == {
+        "alembic_version", "projects", "index_runs", "analyses", "suggestions", "revisions"
+    }
+    command.downgrade(config, "base")
+    assert set(inspect(migration_engine).get_table_names()) == {"alembic_version"}
+    command.upgrade(config, "head")
+    migration_engine.dispose()
+
+
 def test_readiness_and_existing_health(local_storage, monkeypatch):
     engine, _ = local_storage
     with TestClient(main.app) as client:
         assert set(inspect(engine).get_table_names()) == {
-            "projects", "index_runs", "analyses", "suggestions"
+            "projects", "index_runs", "analyses", "suggestions", "revisions"
         }
         response = client.get("/api/v1/health/ready")
         assert response.status_code == 200
@@ -110,7 +170,7 @@ def test_project_upload_and_index_persist_across_startups(local_storage):
 
 def test_legacy_metadata_is_imported_once(local_storage):
     _, repositories = local_storage
-    legacy_dir = repositories / "legacy-id"
+    legacy_dir = repositories.parent / "repositories" / "legacy-id"
     legacy_dir.mkdir(parents=True)
     source = legacy_dir / "extracted"
     source.mkdir()
@@ -202,7 +262,7 @@ def test_zip_working_tree_tracks_changes_and_previews_current_text(local_storage
         assert not (working / "node_modules").exists()
         assert not (working / ".venv").exists()
 
-        source = repositories / project_id / "extracted" / "wrapper" / "src" / "a.py"
+        source = repositories / project_id / "source" / "wrapper" / "src" / "a.py"
         assert source.read_bytes() == b"print('original')\n"
         edited = "print('working copy')\n"
         (working / "src" / "a.py").write_bytes(edited.encode())

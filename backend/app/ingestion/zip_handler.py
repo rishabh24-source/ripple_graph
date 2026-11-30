@@ -1,11 +1,9 @@
 
 import stat
 import zipfile
-
 from pathlib import Path
 
 from app.config import settings
-
 
 MAX_EXTRACTED_SIZE = 500 * 1024 * 1024
 MAX_FILES = 10000
