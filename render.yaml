@@ -1,0 +1,43 @@
+databases:
+  - name: ripplegraph-db
+    plan: free
+    databaseName: ripplegraph
+    user: ripplegraph
+
+services:
+  - type: web
+    name: ripplegraph-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ENVIRONMENT
+        value: prod
+      - key: WORKER_MODE
+        value: inline
+      - key: DB_AUTO_MIGRATE
+        value: "true"
+      - key: STORAGE_PATH
+        value: /tmp/ripplegraph-storage
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ripplegraph-db
+          property: connectionString
+      - key: CORS_ORIGINS
+        value: '["http://localhost","https://localhost","capacitor://localhost","http://localhost:5173","https://ripplegraph-web.onrender.com"]'
+
+  - type: web
+    name: ripplegraph-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE
+        value: https://ripplegraph-api.onrender.com/api/v1
