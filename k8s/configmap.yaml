@@ -9,6 +9,6 @@ data:
   WORKER_MODE: "external"
   LOG_LEVEL: "INFO"
   LOG_JSON: "true"
-  CORS_ORIGINS: '["http://ripplegraph.local","http://localhost:5173"]'
-  LLM_PROVIDER: "gemini"
+  CORS_ORIGINS: '["http://ripplegraph.local","http://localhost","http://localhost:5173","http://localhost:30933"]'
+  LLM_PROVIDER: ""
   LLM_MODEL: "gemini-2.5-flash"
